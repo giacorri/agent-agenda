@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **End-of-turn agenda reminder:** the Stop hook `agenda-reminder.sh` is gone. Blocking the
+  stop always showed a "Stop hook feedback" line and often an extra reply from the agent;
+  logging milestones stays the job of `note-progress`.
+
 ## [0.6.3] - 2026-11-30
 
 ### Changed

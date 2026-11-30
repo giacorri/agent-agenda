@@ -44,46 +44,4 @@ echo "{\"tool_input\":{\"command\":\"show-task.sh $id\"},\"tool_response\":{\"st
 check "focus: agenda command opens the pane" "$(grep -q "new-pane.*/focus/$id" "$tmp/cmux-calls" && echo ok)"
 check "focus: state records the owner" "$([[ $(cat "$tmp/agent-agenda-focus/ws1") == "surface:7 $id s1" ]] && echo ok)"
 
-# agenda-reminder: another session -> nothing spawned
-transcript="$tmp/t.jsonl"
-cat >"$transcript" <<JSON
-{"type":"user","message":{"content":"merge it"}}
-{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"gh pr merge 5 --squash"}}]}}
-JSON
-reset
-mkdir -p "$tmp/agent-agenda-focus"; echo "surface:7 $id s1" >"$tmp/agent-agenda-focus/ws1"
-out=$(echo "{\"session_id\":\"other\",\"transcript_path\":\"$transcript\"}" | "$root/plugin/hooks/agenda-reminder.sh")
-check "reminder: other session spawns nothing" "$([[ $(spawns) == 0 && -z $out ]] && echo ok)"
-
-# agenda-reminder: stop already continued -> nothing spawned
-out=$(echo "{\"stop_hook_active\": true,\"session_id\":\"s1\",\"transcript_path\":\"$transcript\"}" | "$root/plugin/hooks/agenda-reminder.sh")
-check "reminder: stop_hook_active spawns nothing" "$([[ $(spawns) == 0 && -z $out ]] && echo ok)"
-
-# agenda-reminder: owner session that merged a PR without a note is reminded
-out=$(echo "{\"session_id\":\"s1\",\"transcript_path\":\"$transcript\"}" | AGENDA_URL=http://127.0.0.1:9 "$root/plugin/hooks/agenda-reminder.sh")
-check "reminder: owner with a merged PR is blocked" "$([[ $out == *'"decision": "block"'* ]] && echo ok)"
-
-# agenda-reminder: a coordinator merges PRs turn after turn; one reminder per session and
-# task until the agent writes to the agenda, not one per turn.
-out=$(echo "{\"session_id\":\"s1\",\"transcript_path\":\"$transcript\"}" | AGENDA_URL=http://127.0.0.1:9 "$root/plugin/hooks/agenda-reminder.sh")
-check "reminder: second merge without a note is not blocked again" "$([[ -z $out ]] && echo ok)"
-
-# ...a write to the agenda re-arms it: the next merge without a note is reminded again.
-cat >>"$transcript" <<JSON
-{"type":"user","message":{"content":"log it"}}
-{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"add-note.sh $id 'step done'"}}]}}
-JSON
-echo "{\"session_id\":\"s1\",\"transcript_path\":\"$transcript\"}" | AGENDA_URL=http://127.0.0.1:9 "$root/plugin/hooks/agenda-reminder.sh" >/dev/null
-cat >>"$transcript" <<JSON
-{"type":"user","message":{"content":"merge the next one"}}
-{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"gh pr merge 6 --squash"}}]}}
-JSON
-out=$(echo "{\"session_id\":\"s1\",\"transcript_path\":\"$transcript\"}" | AGENDA_URL=http://127.0.0.1:9 "$root/plugin/hooks/agenda-reminder.sh")
-check "reminder: after a note the next merge is reminded again" "$([[ $out == *'"decision": "block"'* ]] && echo ok)"
-
-# ...and another session that takes the task over gets its own reminder.
-echo "surface:7 $id s2" >"$tmp/agent-agenda-focus/ws1"
-out=$(echo "{\"session_id\":\"s2\",\"transcript_path\":\"$transcript\"}" | AGENDA_URL=http://127.0.0.1:9 "$root/plugin/hooks/agenda-reminder.sh")
-check "reminder: a new owner session is reminded once" "$([[ $out == *'"decision": "block"'* ]] && echo ok)"
-
 exit $fail

@@ -36,7 +36,6 @@ session=$(jq -r '.session_id // empty' <<<"$input")
 surface="" shown="" owner=""
 [[ -f "$state" ]] && read -r surface shown owner <"$state"
 if [[ "$shown" == "$id" ]]; then
-  # Same task: only hand ownership to this session (agenda-reminder.sh reads it).
   [[ "$owner" != "$session" ]] && echo "$surface $id $session" >"$state"
   exit 0
 fi
