@@ -8,7 +8,7 @@ cd "$root"
 read_versions() {
   python3 - <<'EOF'
 import json
-print("plugin.json", json.load(open(".claude-plugin/plugin.json")).get("version", "<missing>"))
+print("plugin.json", json.load(open("plugin/.claude-plugin/plugin.json")).get("version", "<missing>"))
 mp = json.load(open(".claude-plugin/marketplace.json"))
 entry = next(p for p in mp["plugins"] if p["name"] == "agent-agenda")
 print("marketplace.json", entry.get("version", "<missing>"))

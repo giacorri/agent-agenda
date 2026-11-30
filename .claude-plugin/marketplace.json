@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "agent-agenda",
-      "source": "./",
+      "source": "./plugin",
       "version": "0.6.2",
       "description": "Skills and shell helpers for a running agent-agenda."
     }

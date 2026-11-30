@@ -13,10 +13,13 @@ backend/            Bun + bun:sqlite API and WebSocket server
 frontend/           SvelteKit 2 (Svelte 5) app
   src/              routes/ and lib/ (api.ts, ws.ts, stores/, components/)
   messages/         UI strings, one JSON file per language
-scripts/            shell helpers agents use to read and write tasks
-skills/             agent skills, shipped as the Claude Code plugin
-.claude-plugin/     plugin and marketplace manifests
-bin/                links to the helpers the plugin puts on PATH
+scripts/            repo tooling (release, tests) and links to the helpers in plugin/bin
+plugin/             the Claude Code plugin, the only folder an install copies
+  skills/           agent skills
+  hooks/            opt-in cmux hooks
+  bin/              helpers agents use to read and write tasks (on PATH with the plugin)
+  .claude-plugin/   plugin manifest
+.claude-plugin/     marketplace manifest (its plugin source is ./plugin)
 docs/               user and agent documentation
 docker-compose.yaml default way to run both services
 ```

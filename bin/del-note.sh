@@ -1,1 +1,0 @@
-../scripts/del-note.sh

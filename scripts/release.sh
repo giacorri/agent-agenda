@@ -42,7 +42,7 @@ def sub(path, pattern, repl, count=1):
     open(path, "w").write(out)
 
 version = r'("version":\s*")[^"]+(")'
-for path in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
+for path in ("plugin/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
              "backend/package.json", "frontend/package.json"):
     sub(path, version, rf"\g<1>{new}\g<2>")
 for path in ("README.md", "docs/self-hosting.md"):

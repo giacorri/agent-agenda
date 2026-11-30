@@ -1,1 +1,0 @@
-../scripts/edit-note.sh

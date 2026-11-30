@@ -146,7 +146,7 @@ what, and see [docs/agent-api.md](docs/agent-api.md) for every endpoint and payl
 
 The repository is a Claude Code plugin marketplace. Its `agent-agenda` plugin bundles the
 skills (`agenda`, `add-to-agenda`, `note-progress`, `set-next-steps`, `handoff-recap`,
-`delegate-prompt`, `tidy-agenda`, in [`skills/`](skills/)) and the helper scripts:
+`delegate-prompt`, `tidy-agenda`, in [`plugin/skills/`](plugin/skills/)) and the helper scripts:
 
 ```bash
 claude plugin marketplace add giacorri/agent-agenda

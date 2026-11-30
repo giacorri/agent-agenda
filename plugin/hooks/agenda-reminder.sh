@@ -4,6 +4,10 @@
 # release) but wrote nothing back to the agenda, block the stop once and ask the agent
 # to log the step (note) and update the plan (steps).
 #
+# Once per session and task: a coordinator that merges PRs turn after turn would
+# otherwise be stopped on every turn, and most merges close no plan step. The reminder
+# re-arms when the agent writes to the agenda, or when another session or task takes over.
+#
 # Ordinary work (edits, commands, opening a PR, review rounds, CI) never triggers it:
 # notes are for milestones only, and a reminder on every working turn made agents log
 # each intermediate pass just to satisfy it.
@@ -44,7 +48,17 @@ verdict=$(tail -n 2000 "$transcript" | jq -rs '
         then "remind"
         else "skip" end
     end' 2>/dev/null)
+reminded="$state.reminded"
+if [[ "$verdict" == wrote ]]; then
+  rm -f "$reminded"
+  exit 0
+fi
 [[ "$verdict" == remind ]] || exit 0
+if [[ -f "$reminded" ]]; then
+  read -r r_session r_id <"$reminded"
+  [[ "$r_session" == "$session" && "$r_id" == "$id" ]] && exit 0
+fi
+echo "$session $id" >"$reminded"
 
 title=$(curl -sf --max-time 2 "${AGENDA_URL:-http://localhost:4010}/api/tasks/$id" | jq -r '.title // empty')
 if [[ "${AGENDA_LANG:-}" == it ]]; then

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The end-of-turn agenda reminder fires once per session and task:** a session that
+  merges PRs turn after turn was stopped on every turn, though most merges close no plan
+  step. It re-arms when the agent writes to the agenda, or when another session or task
+  takes over. Still opt-in with `AGENDA_CMUX_FOCUS=1`.
+- **Lighter plugin install:** the plugin now lives in `plugin/` (skills, hooks, helpers
+  and its manifest) and the marketplace points there, so an install copies under 1 MB
+  instead of the whole repository with `frontend/` and `backend/` `node_modules`. The
+  helpers moved from `scripts/` to `plugin/bin/`; `scripts/` keeps links to them, so a
+  clone with `scripts/` on `PATH` works as before.
+
 ## [0.6.2] - 2026-11-24
 
 ### Fixed

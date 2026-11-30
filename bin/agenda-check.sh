@@ -1,1 +1,0 @@
-../scripts/agenda-check.sh
