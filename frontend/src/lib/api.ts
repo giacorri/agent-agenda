@@ -2,6 +2,7 @@ import type {
   Task, TaskWithNotes, Note, NoteKind,
   Category, Person, Client, RefMapping, ScopeDef, ConfigBundle, ConfigStatus,
 } from './types';
+import type { RecurringItem, RecurringSettings, WeekEvent } from './recurring';
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
@@ -123,6 +124,14 @@ export const api = {
     j(fetch(`${API}/api/config/scopes`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify(s) })),
   deleteScope: (key: string): Promise<void> =>
     j(fetch(`${API}/api/config/scopes/${encodeURIComponent(key)}`, { method: 'DELETE' })),
+
+  // ---- recurring checks ----
+  recurring: (): Promise<{ settings: RecurringSettings; items: RecurringItem[] }> => j(fetch(`${API}/api/recurring`)),
+  recurringOne: (id: string): Promise<RecurringItem> => j(fetch(`${API}/api/recurring/${encodeURIComponent(id)}`)),
+  recurringWeek: (from: Date, to: Date): Promise<WeekEvent[]> =>
+    j(fetch(`${API}/api/recurring/week?from=${from.toISOString()}&to=${to.toISOString()}`)),
+  recurringRunNow: (id: string, noAgent: boolean): Promise<RecurringItem> =>
+    j(fetch(`${API}/api/recurring/${encodeURIComponent(id)}/run-now`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ no_agent: noAgent }) })),
 
   patchSettings: (patch: Record<string, string>): Promise<Record<string, string>> =>
     j(fetch(`${API}/api/config/settings`, { method: 'PATCH', headers: jsonHeaders, body: JSON.stringify(patch) })),

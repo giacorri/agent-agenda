@@ -20,6 +20,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run test
+      - run: ../scripts/test-agenda-cron.sh
 
   scripts:
     runs-on: ubuntu-latest

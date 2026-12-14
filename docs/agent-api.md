@@ -400,15 +400,39 @@ Scripts for single rows: `set-category.sh`, `set-person.sh`, `set-ref.sh`,
 | `default_remind_time` | `"HH:MM"` time of day used when `when` has no time | `09:30` |
 | `default_remind_before_min` | minutes **before** due to fire the reminder (`0` = at due) | `0` |
 | `study.review_days` | default review days before an exam (study mode) | `3` |
+| `recurring.dirs` | folders of recurring-check definitions (JSON list or one per line) | none |
+| `recurring.tick` | how often the host runner ticks | `15m` |
+| `recurring.defaults` | JSON object of defaults for every recurring check | `{}` |
 
 Values are stored as strings; send them as strings.
+
+## Recurring checks
+
+Definitions are folders in the user's repositories, synced by the host runner
+`agenda-cron`; every manifest key is documented in the plugin skill
+[`recurring`](../plugin/skills/recurring/SKILL.md). The agenda keeps the run history and
+answers what is due.
+
+| Method | Path | What |
+| --- | --- | --- |
+| `GET` | `/api/recurring` | global settings, and each definition with its effective values, their sources, errors and last run |
+| `PUT` | `/api/recurring/sync` | `{ dirs: [{ path, defaults, items: [{ id, path, manifest }] }] }`: replaces the definitions (a missing folder drops its history) |
+| `POST` | `/api/recurring/due` | what to run now; slots too late or retried too long are closed as `skipped` |
+| `GET` | `/api/recurring/week?from&to` | slots (with their run) and upstream events in `[from, to)`, ISO, at most 32 days |
+| `GET` | `/api/recurring/:id` | one definition and its runs, newest first |
+| `POST` | `/api/recurring/:id/run-now` | `{ no_agent }`: the runner runs it at its next tick |
+| `POST` | `/api/recurring/:id/runs` | `{ slot, manual, no_agent }` starts a run; `409` while another one is in progress |
+| `PATCH` | `/api/recurring/:id/runs/:runId` | `{ outcome, reason, output_tail, link, run_dir }`; a final failure writes to the recurring's card |
+
+Outcomes: `running`, `ok`, `failed`, `agent_running`, `agent_done`, `agent_blocked`,
+`agent_error`, `retry`, `skipped`. Changes push a `recurring.updated` WebSocket message.
 
 ## Live updates and health
 
 - `GET /api/health` → `200 ok`.
 - `GET /ws` upgrades to a WebSocket. The server pushes JSON messages:
   `task.created`, `task.updated`, `task.deleted`, `task.due` (a reminder fired),
-  `note.added`, `note.updated`, `note.deleted`, `config.updated`. The client never needs
+  `note.added`, `note.updated`, `note.deleted`, `config.updated`, `recurring.updated`. The client never needs
   to send anything.
 
 The scheduler checks for due reminders every 30 seconds. With `NATIVE_NOTIFY=1` on a

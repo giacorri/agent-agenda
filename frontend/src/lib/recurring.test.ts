@@ -1,0 +1,44 @@
+// Runs under TZ=Europe/Rome (see package.json).
+import { describe, expect, test } from 'bun:test';
+import { hourRange, itemState, offset, place, slotState, startOfWeek, tone, type RecurringItem, type WeekEvent } from './recurring';
+
+const ev = (at: string, extra: Partial<WeekEvent> = {}): WeekEvent =>
+  ({ recurring_id: 'a', kind: 'check', at, name: 'A', icon: 'clock', run: null, ...extra });
+
+describe('recurring page logic', () => {
+  test('the week starts on Monday at local midnight', () => {
+    const s = startOfWeek(new Date('2026-12-17T15:00:00+01:00'));
+    expect(s.getDay()).toBe(1);
+    expect(s.toISOString()).toBe('2026-12-13T23:00:00.000Z');
+  });
+
+  test('hour range spans the events and now, with margins', () => {
+    const r = hourRange([ev('2026-12-14T08:00:00Z'), ev('2026-12-14T05:30:00Z')], new Date('2026-12-14T12:00:00Z'));
+    expect(r).toEqual({ from: 5, to: 15 }); // 06:30 and 09:00 local, now 13:00
+    expect(hourRange([], null)).toEqual({ from: 8, to: 18 });
+  });
+
+  test('offset places an instant inside the range', () => {
+    expect(offset(new Date('2026-12-14T08:30:00Z'), 8, 60)).toBe(90); // 09:30 local
+  });
+
+  test('a block that would overlap the previous one is pushed just below it', () => {
+    const p = place([ev('2026-12-14T08:10:00Z'), ev('2026-12-14T08:00:00Z'), ev('2026-12-14T11:00:00Z')], 8, 60, 50);
+    expect(p.map((x) => x.top)).toEqual([60, 113, 240]); // 09:00, pushed 09:10, 12:00 local
+  });
+
+  test('a slot without a run is waiting once passed, planned before', () => {
+    const now = new Date('2026-12-14T10:00:00Z');
+    expect(slotState(ev('2026-12-14T08:00:00Z'), now)).toBe('waiting');
+    expect(slotState(ev('2026-12-15T08:00:00Z'), now)).toBe('planned');
+    expect(tone('agent_error')).toBe('bad');
+    expect(tone('agent_done')).toBe('done');
+  });
+
+  test('a definition with errors or disabled shows that before its last run', () => {
+    const base = { effective: { errors: [], values: { enabled: true } }, last_run: { outcome: 'ok' } } as unknown as RecurringItem;
+    expect(itemState(base)).toBe('ok');
+    expect(itemState({ ...base, effective: { ...base.effective, errors: ['x'] } })).toBe('error');
+    expect(itemState({ ...base, effective: { ...base.effective, values: { enabled: false } } })).toBe('disabled');
+  });
+});

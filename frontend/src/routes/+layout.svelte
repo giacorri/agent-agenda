@@ -24,6 +24,7 @@
     { href: '/timeline', label: () => m.nav_timeline(), icon: 'chart' },
     { href: '/week', label: () => m.nav_week(), icon: 'calendar' },
     { href: '/month', label: () => m.nav_month(), icon: 'layers' },
+    { href: '/recurring', label: () => m.nav_recurring(), icon: 'repeat' },
   ];
   const isActive = (href: string) =>
     href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href);

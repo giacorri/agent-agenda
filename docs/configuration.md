@@ -151,6 +151,7 @@ Settings are a flat string map, edited in **Settings → Defaults**, with
 | `default_remind_time` | time of day (`HH:MM`) used when a date has no time, and for snoozes to "tomorrow" / "1w" | `09:30` |
 | `default_remind_before_min` | minutes before the due time that the reminder fires | `0` |
 | `study.review_days` | default review days reserved before an exam | `3` |
+| `recurring.dirs`, `recurring.tick`, `recurring.defaults` | recurring checks: where their folders are, how often the runner ticks, shared defaults | none, `15m`, `{}` |
 
 The backend checks for due reminders every 30 seconds and pushes them to open browsers.
 For desktop notifications, allow notifications in the browser. The backend can also
@@ -158,6 +159,14 @@ post a native macOS notification when it runs directly on a Mac with
 `NATIVE_NOTIFY=1` (not inside Docker).
 
 Reminders fire in the backend's time zone: set `TZ` (see below).
+
+## Recurring checks
+
+The **Recurring** page shows weekly checks next to their cards. Each check is a folder
+with a `recurring.toml` in a repository of yours, run on the host by `agenda-cron`
+(`agenda-cron install` sets up launchd on macOS). Every key, the order in which
+defaults apply and how to test a check: the plugin skill
+[`recurring`](../plugin/skills/recurring/SKILL.md).
 
 ## Language
 

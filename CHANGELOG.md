@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Recurring checks:** a new **Recurring** page shows the week as a calendar (checks
+  coloured by their last run, upstream events in grey, a "now" line) beside one card per
+  check, with its effective settings and where each value comes from. A check is a
+  folder with a `recurring.toml` in your own repository; the host runner `agenda-cron`
+  (in `plugin/bin`, started by launchd via `agenda-cron install`) syncs the folders,
+  runs what is due (missed slots caught up, preconditions retried), starts an agent
+  when a check fails, and reports on one agenda card per check. Every behaviour is a
+  key with folder and agenda-wide defaults; skill `recurring` documents them.
+
 ## [0.6.4] - 2026-11-30
 
 ### Removed
