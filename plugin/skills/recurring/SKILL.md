@@ -58,7 +58,8 @@ One run at a time per recurring (a file lock on the host plus a check in the age
    writes the card), then `agenda-cron run --now <id>` for the full path.
 6. Start the runner once per machine: `agenda-cron install` (macOS launchd; elsewhere
    `agenda-cron install --print` prints the cron line and the systemd user timer).
-   Commit the folder: editing a check is a commit in its repository.
+   The Recurring page then shows **Runner on** (green, last and next check); `agenda-cron
+   status` prints the same. Commit the folder: editing a check is a commit in its repository.
 
 ```toml
 # <folder>/weekly-images/recurring.toml
@@ -199,6 +200,14 @@ Agenda settings (`set-settings.sh` or the settings API): `recurring.dirs`,
 
 ## Debug
 
+- **Is the runner on?** The Recurring page header says it: **Runner on** (green) when the
+  last *scheduled* tick is at most about two intervals old, **Runner off** (red, "not seen
+  since …" or "never seen") otherwise, with the command to turn it on. Every tick reports a
+  heartbeat (time, host, interval, version, scheduled or by hand); a run by hand
+  (`run --now`, `tick` typed in a shell) never counts as on. `agenda-cron status` prints
+  whether the launchd job is loaded and the last ticks; it exits 0 when on, 3 when off.
+  A job installed before the heartbeat existed is still recognised on macOS (launchd
+  names it); on cron or systemd, run `agenda-cron install --print` again and replace the line.
 - Nothing ran: `agenda-cron list` (errors? disabled?), then the runner log
   (`~/Library/Logs/agenda-cron.log` on macOS) and `launchctl print gui/$(id -u)/com.agent-agenda.cron`.
 - A run stuck "in progress" is closed as `agent_error` once it is older than its

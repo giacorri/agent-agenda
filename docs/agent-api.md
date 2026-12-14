@@ -415,7 +415,8 @@ answers what is due.
 
 | Method | Path | What |
 | --- | --- | --- |
-| `GET` | `/api/recurring` | global settings, and each definition with its effective values, their sources, errors and last run |
+| `GET` | `/api/recurring` | global settings, each definition with its effective values, their sources, errors and last run, and `runner: { scheduled, manual }` (the last heartbeat of each kind, or `null`) |
+| `PUT` | `/api/recurring/heartbeat` | `{ scheduled, host, interval, version }`: the runner reports a tick; `at` is the agenda's clock |
 | `PUT` | `/api/recurring/sync` | `{ dirs: [{ path, defaults, items: [{ id, path, manifest }] }] }`: replaces the definitions (a missing folder drops its history) |
 | `POST` | `/api/recurring/due` | what to run now; slots too late or retried too long are closed as `skipped` |
 | `GET` | `/api/recurring/week?from&to` | slots (with their run) and upstream events in `[from, to)`, ISO, at most 32 days |

@@ -3,8 +3,9 @@
 # a passing check, a failing one without agent (writes the card), a failing one with a
 # stand-in agent in a git worktree (outcome.md read back), the retry exit code, and a
 # precondition that is not met; with tmux installed, an agent opened visibly in a tmux
-# window (the runner starts tmux and asks for a window on it); and a launcher that
-# cannot start falling back to headless with the reason recorded. Needs bun and
+# window (the runner starts tmux and asks for a window on it); a launcher that
+# cannot start falling back to headless with the reason recorded; and the heartbeat
+# (a run by hand never counts as the runner being on, a scheduled tick does). Needs bun and
 # python3 >= 3.11.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -105,4 +106,17 @@ agent_done"
 else
   echo "skip visible launcher (no tmux)"
 fi
+
+hb() { curl -fs "$AGENDA_URL/api/recurring" | python3 -c "import json,sys; h=json.load(sys.stdin)['runner']['$1']; print(h['$2'] if h else 'none')"; }
+cron="$root/plugin/bin/agenda-cron"
+check "a run by hand leaves a manual heartbeat" "$(hb manual host | grep -c .)" 1
+check "but no scheduled one" "$(hb scheduled host)" none
+check "status says off after runs by hand only" "$(env -u XPC_SERVICE_NAME "$cron" status | tail -1; echo "exit ${PIPESTATUS[0]}")" "runner: OFF (turn it on: agenda-cron install)
+exit 3"
+check "the job that install writes is marked as scheduled" "$("$cron" install --print --interval 5m | grep -c 'AGENDA_CRON_SCHEDULED=1 AGENDA_CRON_INTERVAL=5m')" 1
+mkdir -p "$tmp/none"
+AGENDA_RECURRING_DIRS="$tmp/none" AGENDA_CRON_SCHEDULED=1 AGENDA_CRON_INTERVAL=5m "$cron" tick >/dev/null
+check "a scheduled tick leaves a scheduled heartbeat with its interval" "$(hb scheduled interval)" 5m
+check "with the plugin version" "$(hb scheduled version)" "$(python3 -c "import json; print(json.load(open('$root/plugin/.claude-plugin/plugin.json'))['version'])")"
+check "status says on" "$(env -u XPC_SERVICE_NAME "$cron" status | tail -1)" "runner: on"
 exit $fail

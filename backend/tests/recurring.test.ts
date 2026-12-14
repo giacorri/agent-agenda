@@ -3,7 +3,7 @@ import { openDb, getTask, listNotes } from '../src/db';
 import { patchSettings, upsertScope } from '../src/config-db';
 import { daysTimeToCron, occurrences, parseCron, parseDuration, previousSlot } from '../src/recurring/schedule';
 import { resolve } from '../src/recurring/config';
-import { claimDue, finishRun, getItem, listRuns, requestRun, startRun, syncDefinitions, weekEvents } from '../src/recurring/store';
+import { claimDue, finishRun, getItem, listRuns, recordHeartbeat, requestRun, runnerStatus, startRun, syncDefinitions, weekEvents } from '../src/recurring/store';
 import { handleRecurringRequest } from '../src/api/recurring';
 
 let db: ReturnType<typeof openDb>;
@@ -237,5 +237,27 @@ describe('week and API', () => {
     expect(list.items[0].last_run.outcome).toBe('ok');
     expect(list.items[0].effective.sources.check).toBe('builtin');
     expect((await call('GET', '/api/recurring/week?from=bad&to=x')).status).toBe(400);
+  });
+
+  test('the runner reports itself: the last scheduled tick and the last manual one are kept apart', async () => {
+    const call = (method: string, path: string, b?: unknown) =>
+      handleRecurringRequest(new Request(`http://x${path}`, { method, body: b === undefined ? undefined : JSON.stringify(b) }), new URL(`http://x${path}`), db, noop);
+    expect((await (await call('GET', '/api/recurring')).json()).runner).toEqual({ scheduled: null, manual: null });
+    const r = await call('PUT', '/api/recurring/heartbeat', { scheduled: true, host: 'mac', interval: '15m', version: '0.9.0' });
+    expect(r.status).toBe(200);
+    await call('PUT', '/api/recurring/heartbeat', { scheduled: false, host: 'mac', interval: '15m', version: '0.9.0' });
+    const runner = (await (await call('GET', '/api/recurring')).json()).runner;
+    expect(runner.scheduled).toMatchObject({ host: 'mac', interval: '15m', version: '0.9.0' });
+    expect(runner.manual).toMatchObject({ host: 'mac' });
+    expect(Number.isNaN(Date.parse(runner.scheduled.at))).toBe(false);
+    expect((await call('PUT', '/api/recurring/heartbeat', 'nope')).status).toBe(400);
+  });
+
+  test('a later heartbeat replaces the earlier one of the same kind', () => {
+    recordHeartbeat(db, { scheduled: true, host: 'a', interval: '15m', version: '1' }, '2026-12-14T09:00:00.000Z');
+    recordHeartbeat(db, { scheduled: true, host: 'b', interval: '5m', version: '2' }, '2026-12-14T09:15:00.000Z');
+    expect(runnerStatus(db)).toEqual({
+      scheduled: { at: '2026-12-14T09:15:00.000Z', host: 'b', interval: '5m', version: '2' }, manual: null,
+    });
   });
 });

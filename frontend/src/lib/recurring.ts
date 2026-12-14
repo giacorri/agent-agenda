@@ -30,6 +30,25 @@ export interface WeekEvent {
   recurring_id: string; kind: 'check' | 'upstream'; at: string; name: string; icon: string; run: RecurringRun | null;
 }
 
+export interface Heartbeat { at: string; host: string; interval: string; version: string }
+export interface RunnerInfo { scheduled: Heartbeat | null; manual: Heartbeat | null }
+
+function durationMs(v: string): number | null {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$/.exec(v);
+  return m ? Number(m[1]) * { '': 1, s: 1, m: 60, h: 3600, d: 86400 }[m[2] as '' | 's' | 'm' | 'h' | 'd'] * 1000 : null;
+}
+
+/** Whether the automatic runs are on: the last scheduled tick is at most about two
+ *  intervals old (one late tick is tolerated). A tick started by hand never counts. */
+export function runnerState(r: RunnerInfo | null | undefined, now: Date, tick: string): { on: boolean; last: Date | null; next: Date | null } {
+  const hb = r?.scheduled;
+  if (!hb) return { on: false, last: null, next: null };
+  const every = durationMs(hb.interval) ?? durationMs(tick) ?? 15 * 60_000;
+  const last = new Date(hb.at);
+  const on = now.getTime() - last.getTime() <= 2 * every + 60_000;
+  return { on, last, next: on ? new Date(last.getTime() + every) : null };
+}
+
 /** State shown for a slot or a card: a run outcome, or where the slot stands without one. */
 export type State = Outcome | 'waiting' | 'planned' | 'disabled' | 'error';
 

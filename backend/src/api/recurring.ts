@@ -2,8 +2,8 @@ import type { Database } from 'bun:sqlite';
 import type { WsMessage } from '../types';
 import { KEYS, BUILTIN } from '../recurring/config';
 import {
-  OUTCOMES, claimDue, finishRun, getItem, getRun, globalSettings, listItems, listRuns, requestRun,
-  startRun, syncDefinitions, weekEvents, type Outcome, type SyncDir,
+  OUTCOMES, claimDue, finishRun, getItem, getRun, globalSettings, listItems, listRuns, recordHeartbeat, requestRun,
+  runnerStatus, startRun, syncDefinitions, weekEvents, type Outcome, type SyncDir,
 } from '../recurring/store';
 
 type Broadcast = (m: WsMessage) => void;
@@ -21,7 +21,8 @@ function summary(db: Database) {
 }
 
 /**
- * /api/recurring                      GET  definitions (effective values + sources) and global settings
+ * /api/recurring                      GET  definitions (effective values + sources), global settings, runner heartbeats
+ * /api/recurring/heartbeat            PUT  the runner reports a tick (scheduled or by hand)
  * /api/recurring/sync                 PUT  the runner's scan of the folders (replaces the definitions)
  * /api/recurring/due                  POST what the runner should run now (closes missed slots)
  * /api/recurring/week?from&to         GET  slots and upstream events in [from, to)
@@ -36,7 +37,15 @@ export async function handleRecurringRequest(req: Request, url: URL, db: Databas
   const now = new Date();
 
   if (parts.length === 0 && req.method === 'GET') {
-    return json({ settings: globalSettings(db), keys: KEYS, builtin: BUILTIN, items: summary(db) });
+    return json({ settings: globalSettings(db), keys: KEYS, builtin: BUILTIN, items: summary(db), runner: runnerStatus(db) });
+  }
+  if (parts[0] === 'heartbeat' && parts.length === 1 && req.method === 'PUT') {
+    const b = await body(req);
+    if (!b) return json({ error: 'invalid JSON' }, 400);
+    const str = (k: string) => (typeof b[k] === 'string' ? (b[k] as string).slice(0, 200) : '');
+    recordHeartbeat(db, { scheduled: b.scheduled === true, host: str('host'), interval: str('interval'), version: str('version') }, now.toISOString());
+    changed();
+    return json(runnerStatus(db));
   }
   if (parts[0] === 'sync' && parts.length === 1 && req.method === 'PUT') {
     const b = await body(req);

@@ -5,15 +5,15 @@
   import { onMount } from 'svelte';
   import { api } from '$lib/api';
   import { onWs } from '$lib/ws';
-  import { fmt, fmtDayTimeNum } from '$lib/format';
+  import { fmt, fmtDayTimeNum, fmtDayNum } from '$lib/format';
   import { scopes } from '$lib/stores/config';
   import { selectedTaskId } from '$lib/stores/tasks';
   import * as m from '$lib/paraglide/messages';
   import Icon from './Icon.svelte';
   import ScopeIcon from './ScopeIcon.svelte';
   import {
-    addDays, dayIndex, hourRange, isSet, itemState, offset, place, rowsOf, slotState, startOfWeek, tone, valueOf,
-    GROUPS, STATE_ICON, type RecurringItem, type RecurringRun, type RecurringSettings, type State, type WeekEvent,
+    addDays, dayIndex, hourRange, isSet, itemState, offset, place, rowsOf, runnerState, slotState, startOfWeek, tone, valueOf,
+    GROUPS, STATE_ICON, type RecurringItem, type RunnerInfo, type RecurringRun, type RecurringSettings, type State, type WeekEvent,
   } from '$lib/recurring';
 
   const HOUR_PX = 72;
@@ -23,6 +23,7 @@
   let now = $state(new Date());
   let items = $state<RecurringItem[]>([]);
   let settings = $state<RecurringSettings | null>(null);
+  let runner = $state<RunnerInfo | null>(null);
   let events = $state<WeekEvent[]>([]);
   let history = $state<Record<string, RecurringRun[]>>({});
   let selected = $state<string | null>(null);
@@ -44,6 +45,7 @@
     const [list, week] = await Promise.all([api.recurring(), api.recurringWeek(weekStart, addDays(weekStart, 7))]);
     items = list.items;
     settings = list.settings;
+    runner = list.runner;
     events = week;
     const runs = await Promise.all(list.items.map((it) => api.recurringOne(it.id).then((r) => [it.id, r.runs ?? []] as const)));
     history = Object.fromEntries(runs);
@@ -103,6 +105,12 @@
     if (!slots.length) return itemById[id]?.effective.cron ?? '—';
     return slots.map((e) => fmt(e.at, { weekday: 'short', hour: '2-digit', minute: '2-digit' })).join(', ');
   };
+  const runnerNow = $derived(runnerState(runner, now, settings?.tick ?? '15m'));
+  // Today: the time alone; otherwise the day too.
+  const stamp = (d: Date) => (fmtDayNum(d) === fmtDayNum(now) ? hhmm(d) : fmtDayTimeNum(d));
+  const runnerTitle = $derived([runner?.scheduled, runner?.manual].filter(Boolean)
+    .map((h) => `${h === runner?.scheduled ? m.rc_runner_scheduled() : m.rc_runner_manual()}: ${fmtDayTimeNum(h!.at)} · ${h!.host} · v${h!.version}`)
+    .join('\n'));
   // The folders the runner last synced (its own env can override the agenda setting).
   const folderCount = $derived(new Set(items.map((it) => it.dir)).size);
   const counts = $derived(Object.entries(items.reduce<Record<string, number>>((acc, it) => {
@@ -123,12 +131,17 @@
     </div>
   </header>
 
-  {#if items.length}
+  {#if settings}
     <div class="chips">
+      {#if runnerNow.on}
+        <span class="chip runner t-ok" title={runnerTitle}><Icon name="check" size={13} /><b>{m.rc_runner_on()}</b>{m.rc_runner_on_detail({ last: stamp(runnerNow.last!), next: hhmm(runnerNow.next!) })}</span>
+      {:else}
+        <span class="chip runner t-bad" title={runnerTitle || undefined}><Icon name="alert" size={13} /><b>{m.rc_runner_off()}</b>{runnerNow.last ? m.rc_runner_since({ when: stamp(runnerNow.last) }) : m.rc_runner_never()} · {m.rc_runner_turn_on()} <code>agenda-cron install</code></span>
+      {/if}
       {#each counts as [s, n] (s)}
         <span class="chip t-{tone(s)}"><Icon name={STATE_ICON[s]} size={13} /><b>{n}</b>{stateLabel(s)}</span>
       {/each}
-      {#if settings}
+      {#if items.length}
         <span class="chip meta" title={[...new Set(items.map((it) => it.dir))].join('\n')}><Icon name="file" size={13} />{m.rc_folders()}: {folderCount} · {m.rc_runner_tick({ tick: settings.tick })}</span>
       {/if}
     </div>
@@ -278,6 +291,9 @@
   .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 4px 10px; border-radius: 99px; background: var(--cd, var(--bg-glass)); color: var(--c, var(--text-secondary)); border: 1px solid var(--border-glass); }
   .chip b { color: var(--text-primary); }
   .chip.meta { color: var(--text-secondary); }
+  .chip.runner { border-color: var(--c); }
+  .chip.runner b { color: var(--c); }
+  .chip code { font-size: 12px; padding: 0 5px; border-radius: 4px; background: rgba(0, 0, 0, 0.25); color: var(--text-primary); user-select: all; }
   .empty { padding: 16px; color: var(--text-secondary); font-size: 14px; }
 
   .layout { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 14px; align-items: start; }

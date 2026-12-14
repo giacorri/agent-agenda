@@ -1,6 +1,6 @@
 // Runs under TZ=Europe/Rome (see package.json).
 import { describe, expect, test } from 'bun:test';
-import { GROUPS, hourRange, isSet, itemState, offset, place, rowsOf, slotState, startOfWeek, tone, valueOf, type RecurringItem, type WeekEvent } from './recurring';
+import { GROUPS, hourRange, runnerState, isSet, itemState, offset, place, rowsOf, slotState, startOfWeek, tone, valueOf, type RecurringItem, type WeekEvent } from './recurring';
 
 const ev = (at: string, extra: Partial<WeekEvent> = {}): WeekEvent =>
   ({ recurring_id: 'a', kind: 'check', at, name: 'A', icon: 'clock', run: null, ...extra });
@@ -68,5 +68,35 @@ describe('details settings', () => {
     expect(valueOf(it, 'cron')).toBe('0 9 * * 1');
     expect(valueOf(it, 'timezone')).toBe('Europe/Rome');
     expect(valueOf(it, 'agent.args')).toBe('--a');
+  });
+});
+
+describe('runner state', () => {
+  const hb = (at: string, interval = '15m') => ({ at, host: 'mac', interval, version: '0.9.0' });
+  const now = new Date('2026-12-14T10:00:00Z');
+
+  test('a scheduled tick within about two intervals means on, with the next one expected', () => {
+    const s = runnerState({ scheduled: hb('2026-12-14T09:50:00Z'), manual: null }, now, '15m');
+    expect(s.on).toBe(true);
+    expect(s.last?.toISOString()).toBe('2026-12-14T09:50:00.000Z');
+    expect(s.next?.toISOString()).toBe('2026-12-14T10:05:00.000Z');
+  });
+
+  test('a scheduled tick older than two intervals means off, since then', () => {
+    const s = runnerState({ scheduled: hb('2026-12-14T09:20:00Z'), manual: null }, now, '15m');
+    expect(s.on).toBe(false);
+    expect(s.last?.toISOString()).toBe('2026-12-14T09:20:00.000Z');
+    expect(runnerState({ scheduled: hb('2026-12-14T09:20:00Z', '30m'), manual: null }, now, '15m').on).toBe(true);
+  });
+
+  test('a manual run alone does not count as on', () => {
+    const s = runnerState({ scheduled: null, manual: hb('2026-12-14T09:59:00Z') }, now, '15m');
+    expect(s).toEqual({ on: false, last: null, next: null });
+    expect(runnerState(undefined, now, '15m')).toEqual({ on: false, last: null, next: null });
+  });
+
+  test('a heartbeat without a readable interval falls back to the agenda tick', () => {
+    expect(runnerState({ scheduled: hb('2026-12-14T09:35:00Z', '?'), manual: null }, now, '15m').on).toBe(true);
+    expect(runnerState({ scheduled: hb('2026-12-14T09:25:00Z', '?'), manual: null }, now, '15m').on).toBe(false);
   });
 });

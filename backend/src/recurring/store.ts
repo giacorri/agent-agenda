@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS recurring_runs (
   card_id      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_rruns_rec ON recurring_runs(recurring_id, started_at);
+CREATE TABLE IF NOT EXISTS recurring_runner (
+  kind     TEXT PRIMARY KEY,
+  at       TEXT NOT NULL,
+  host     TEXT NOT NULL DEFAULT '',
+  interval TEXT NOT NULL DEFAULT '',
+  version  TEXT NOT NULL DEFAULT ''
+);
 `;
 
 export function ensureRecurringTables(db: Database): void { db.exec(SCHEMA); }
@@ -96,6 +103,29 @@ export function globalSettings(db: Database): GlobalSettings {
     sources: { dirs: rawDirs ? 'global' : 'builtin', tick: s['recurring.tick'] ? 'global' : 'builtin', defaults: s['recurring.defaults'] ? 'global' : 'builtin' },
     errors,
   };
+}
+
+// ---- runner heartbeat ------------------------------------------------------
+
+export interface Heartbeat { at: string; host: string; interval: string; version: string }
+export interface RunnerStatus { scheduled: Heartbeat | null; manual: Heartbeat | null }
+
+/** The runner reports itself at every tick. A scheduled tick (launchd, cron, a systemd
+ *  timer) and one started by hand are kept apart: only the first proves the automatic
+ *  runs are on. `at` is the agenda's clock, so a host with a wrong clock cannot fake it. */
+export function recordHeartbeat(db: Database, hb: { scheduled: boolean; host: string; interval: string; version: string }, nowIso: string): void {
+  db.run(`INSERT INTO recurring_runner (kind,at,host,interval,version) VALUES (?,?,?,?,?)
+          ON CONFLICT(kind) DO UPDATE SET at=excluded.at, host=excluded.host, interval=excluded.interval, version=excluded.version`,
+    [hb.scheduled ? 'scheduled' : 'manual', nowIso, hb.host, hb.interval, hb.version]);
+}
+
+export function runnerStatus(db: Database): RunnerStatus {
+  const rows = db.query('SELECT * FROM recurring_runner').all() as Array<Heartbeat & { kind: string }>;
+  const get = (k: string): Heartbeat | null => {
+    const r = rows.find((x) => x.kind === k);
+    return r ? { at: r.at, host: r.host, interval: r.interval, version: r.version } : null;
+  };
+  return { scheduled: get('scheduled'), manual: get('manual') };
 }
 
 // ---- definitions -----------------------------------------------------------

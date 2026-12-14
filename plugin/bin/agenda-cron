@@ -5,6 +5,7 @@
   agenda-cron run --now <id> [--no-agent] run one recurring now, ignoring its schedule
   agenda-cron sync                        only push the definitions found in the folders
   agenda-cron list                        effective definitions and their last run
+  agenda-cron status                      is the periodic job installed, when did it last tick
   agenda-cron install [--interval 15m] [--print]   start `tick` periodically (launchd on macOS)
   agenda-cron uninstall                   remove that job
 
@@ -44,6 +45,9 @@ AGENDA = os.environ.get("AGENDA_URL", "http://localhost:4010").rstrip("/")
 MANIFESTS = ("recurring.toml", "recurring.json")
 DEFAULTS = ("defaults.toml", "defaults.json")
 LABEL = "com.agent-agenda.cron"
+# Set by `install` on the job it writes; launchd also names its own jobs in XPC_SERVICE_NAME,
+# which covers jobs installed before this variable existed.
+SCHEDULED_ENV = "AGENDA_CRON_SCHEDULED"
 
 
 def log(msg: str) -> None:
@@ -380,10 +384,33 @@ def run_one(entry: dict, manual: bool, no_agent: bool) -> str:
         return outcome
 
 
+# ---------------------------------------------------------------- heartbeat
+
+def scheduled() -> bool:
+    return os.environ.get(SCHEDULED_ENV) == "1" or os.environ.get("XPC_SERVICE_NAME") == LABEL
+
+
+def version() -> str:
+    try:
+        return json.loads((Path(__file__).resolve().parent.parent / ".claude-plugin/plugin.json").read_text())["version"]
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def heartbeat(g: dict | None) -> None:
+    """Tell the agenda this runner is alive; the Recurring page shows it. Never fatal."""
+    interval = os.environ.get("AGENDA_CRON_INTERVAL") or (g or {}).get("tick", "")
+    status, res = api("PUT", "/api/recurring/heartbeat", {
+        "scheduled": scheduled(), "host": platform.node(), "interval": interval, "version": version()})
+    if status >= 300:
+        log(f"heartbeat not recorded ({status} {res})")
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_tick() -> int:
     g = settings()
+    heartbeat(g)
     sync(folders(g))
     res = must("POST", "/api/recurring/due")
     for s in res["skipped"]:
@@ -397,6 +424,7 @@ def cmd_run(args: list[str]) -> int:
     if "--now" not in args or args.index("--now") + 1 >= len(args):
         sys.exit("usage: agenda-cron run --now <id> [--no-agent]")
     rid = args[args.index("--now") + 1]
+    heartbeat(None)
     res = sync(folders())
     item = next((i for i in res["items"] if i["id"] == rid), None)
     if item is None:
@@ -436,7 +464,7 @@ def cmd_install(args: list[str]) -> int:
     target = re.sub(r"(/plugins/cache/[^/]+/[^/]+/)[^/]+(/bin/agenda-cron)$", r"\1*\2", str(me))
     path = os.environ.get("AGENDA_CRON_PATH",
                           f"{Path.home()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
-    env = {"PATH": path, "AGENDA_URL": AGENDA}
+    env = {"PATH": path, "AGENDA_URL": AGENDA, SCHEDULED_ENV: "1", "AGENDA_CRON_INTERVAL": interval}
     for k in ("AGENDA_RECURRING_DIRS", "AGENDA_UI_URL"):
         if k in os.environ:
             env[k] = os.environ[k]
@@ -465,6 +493,40 @@ def cmd_install(args: list[str]) -> int:
     return 0
 
 
+def cmd_status() -> int:
+    if platform.system() == "Darwin":
+        plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
+        loaded = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"], capture_output=True).returncode == 0
+        job = f"launchd job {'loaded' if loaded else 'NOT loaded'}, plist {'present' if plist.exists() else 'missing'}"
+    else:
+        job = "job: check your crontab or systemd timer (agenda-cron install --print)"
+    print(job)
+    status, data = api("GET", "/api/recurring")
+    if status >= 300 or not isinstance(data, dict):
+        print(f"agenda not reachable at {AGENDA} ({status})")
+        return 1
+    runner = data.get("runner") or {}
+    for kind, label in (("scheduled", "last scheduled tick"), ("manual", "last run by hand")):
+        hb = runner.get(kind)
+        if not hb:
+            print(f"{label}: never")
+            continue
+        at = dt.datetime.fromisoformat(hb["at"].replace("Z", "+00:00")).astimezone()
+        print(f"{label}: {at:%Y-%m-%d %H:%M} on {hb['host'] or '?'} (every {hb['interval'] or '?'}, v{hb['version'] or '?'})")
+    hb = runner.get("scheduled")
+    if hb:
+        age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(hb["at"].replace("Z", "+00:00"))).total_seconds()
+        try:
+            every = duration(hb["interval"] or data["settings"]["tick"])
+        except ValueError:
+            every = 900.0
+        on = age <= 2 * every + 60
+    else:
+        on = False
+    print("runner: on" if on else "runner: OFF (turn it on: agenda-cron install)")
+    return 0 if on else 3
+
+
 def cmd_uninstall() -> int:
     plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
@@ -485,6 +547,8 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "list":
         return cmd_list()
+    if cmd == "status":
+        return cmd_status()
     if cmd == "install":
         return cmd_install(argv[1:])
     if cmd == "uninstall":

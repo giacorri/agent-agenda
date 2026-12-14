@@ -2,7 +2,7 @@ import type {
   Task, TaskWithNotes, Note, NoteKind,
   Category, Person, Client, RefMapping, ScopeDef, ConfigBundle, ConfigStatus,
 } from './types';
-import type { RecurringItem, RecurringSettings, WeekEvent } from './recurring';
+import type { RecurringItem, RecurringSettings, RunnerInfo, WeekEvent } from './recurring';
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
@@ -126,7 +126,7 @@ export const api = {
     j(fetch(`${API}/api/config/scopes/${encodeURIComponent(key)}`, { method: 'DELETE' })),
 
   // ---- recurring checks ----
-  recurring: (): Promise<{ settings: RecurringSettings; items: RecurringItem[] }> => j(fetch(`${API}/api/recurring`)),
+  recurring: (): Promise<{ settings: RecurringSettings; items: RecurringItem[]; runner: RunnerInfo }> => j(fetch(`${API}/api/recurring`)),
   recurringOne: (id: string): Promise<RecurringItem> => j(fetch(`${API}/api/recurring/${encodeURIComponent(id)}`)),
   recurringWeek: (from: Date, to: Date): Promise<WeekEvent[]> =>
     j(fetch(`${API}/api/recurring/week?from=${from.toISOString()}&to=${to.toISOString()}`)),

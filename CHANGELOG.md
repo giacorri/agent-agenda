@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The Recurring page shows whether the runner is on:** a green **Runner on** chip with
+  the last and the next check, or a red **Runner off** with "not seen since …" or "never
+  seen" and the command to turn it on. The runner reports a heartbeat at every tick (time,
+  host, interval, version, scheduled or by hand); only a scheduled tick at most about two
+  intervals old counts as on, so a run by hand never hides a stopped job. New
+  `agenda-cron status` prints the same, plus whether the launchd job is loaded.
+
 ## [0.8.0] - 2026-12-14
 
 ### Added
