@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import type { Note, NoteKind, NoteMeta, Task, TaskStatus, DepRef } from './types';
 import { ensureConfigTables, listClients } from './config-db';
+import { ensureRecurringTables } from './recurring/store';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -154,6 +155,7 @@ export function openDb(path: string): Database {
   db.exec(SCHEMA);
   ensureConfigTables(db); // before migrate(): the tag→service split reads categories
   migrate(db);
+  ensureRecurringTables(db);
   return db;
 }
 

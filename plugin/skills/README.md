@@ -15,6 +15,7 @@ running agenda's `/api/config`, never hardcoded.
 | `handoff-recap` | Save the closing message of a closed topic | `set-closing.sh` → `POST /api/ingest/closing` |
 | `delegate-prompt` | Produce a copy-paste prompt to delegate a task (read-only) | none |
 | `tidy-agenda` | Verify, close, condense notes, merge duplicates, resume a theme | task/notes endpoints |
+| `recurring` | Add, test and debug a recurring check (a folder with a manifest, run by `agenda-cron`) | `agenda-cron` → `/api/recurring` |
 
 The model behind them: a task has **three planes** — description (what it is),
 **next steps** (the ordered forward plan), and **notes** (the backward timeline).

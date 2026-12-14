@@ -155,7 +155,8 @@ export type WsMessage =
   | { type: 'note.added'; task_id: string; note: Note }
   | { type: 'note.updated'; task_id: string; note: Note }
   | { type: 'note.deleted'; task_id: string; note_id: string }
-  | { type: 'config.updated' };
+  | { type: 'config.updated' }
+  | { type: 'recurring.updated' };
 
 // ---- Configuration store --------------------------------------------------
 // Everything that used to be hardcoded in the frontend (categories/apps, people,

@@ -2,6 +2,7 @@ import { openDb } from './db';
 import { handleTasksRequest } from './api/tasks';
 import { handleIngestRequest, handleNoteIngestRequest, handleStepsIngestRequest, handleClosingIngestRequest, handlePersonalIngestRequest, handleLinkIngestRequest } from './api/ingest';
 import { handleConfigRequest } from './api/config';
+import { handleRecurringRequest } from './api/recurring';
 import { broadcast, registerWs, unregisterWs } from './ws';
 import { applyCors } from './cors';
 import { startScheduler } from './scheduler';
@@ -20,6 +21,9 @@ function route(req: Request, url: URL): Response | Promise<Response> {
   }
   if (url.pathname.startsWith('/api/config')) {
     return handleConfigRequest(req, url, db, broadcast);
+  }
+  if (url.pathname === '/api/recurring' || url.pathname.startsWith('/api/recurring/')) {
+    return handleRecurringRequest(req, url, db, broadcast);
   }
   if (url.pathname === '/api/ingest' && req.method === 'POST') {
     return handleIngestRequest(req, db, broadcast);

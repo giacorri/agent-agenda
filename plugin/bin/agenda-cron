@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""agenda-cron: the host runner of agent-agenda's recurring checks.
+
+  agenda-cron [tick]                     sync the definitions, run what is due (what launchd/cron calls)
+  agenda-cron run --now <id> [--no-agent] run one recurring now, ignoring its schedule
+  agenda-cron sync                        only push the definitions found in the folders
+  agenda-cron list                        effective definitions and their last run
+  agenda-cron install [--interval 15m] [--print]   start `tick` periodically (launchd on macOS)
+  agenda-cron uninstall                   remove that job
+
+Definitions are folders, one per recurring, inside the folders listed in the agenda
+setting `recurring.dirs` (or $AGENDA_RECURRING_DIRS, colon-separated). Each holds a
+`recurring.toml` (or `.json`) manifest beside its check script and agent prompt; a
+`defaults.toml` next to them sets folder-wide defaults. Every key: skill `recurring`.
+
+The agenda decides what is due and keeps the history; this script only runs things,
+because the agenda's backend lives in a container and cannot start programs here.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import json
+import os
+import platform
+import plistlib
+import re
+import shlex
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+try:
+    import tomllib  # Python 3.11+
+except ImportError:  # pragma: no cover - older Pythons read JSON manifests only
+    tomllib = None
+
+AGENDA = os.environ.get("AGENDA_URL", "http://localhost:4010").rstrip("/")
+MANIFESTS = ("recurring.toml", "recurring.json")
+DEFAULTS = ("defaults.toml", "defaults.json")
+LABEL = "com.agent-agenda.cron"
+
+
+def log(msg: str) -> None:
+    print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+
+
+def api(method: str, path: str, body: object | None = None) -> tuple[int, object]:
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(AGENDA + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"null")
+        except ValueError:
+            return e.code, None
+
+
+def must(method: str, path: str, body: object | None = None) -> object:
+    status, res = api(method, path, body)
+    if status >= 300:
+        sys.exit(f"agenda-cron: {method} {path} -> {status} {res}")
+    return res
+
+
+def duration(v: object) -> float:
+    if isinstance(v, (int, float)):
+        return float(v)
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*", str(v))
+    if not m:
+        raise ValueError(f"bad duration {v!r}")
+    return float(m[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m[2]]
+
+
+def fill(template: str, vars: dict[str, str]) -> str:
+    return re.sub(r"\{(\w+)\}", lambda m: vars.get(m[1], m[0]), template)
+
+
+# ---------------------------------------------------------------- definitions
+
+def load(path: Path) -> dict:
+    if path.suffix == ".json":
+        return json.loads(path.read_text())
+    if tomllib is None:
+        raise RuntimeError("TOML needs Python 3.11+; use a .json file instead")
+    return tomllib.loads(path.read_text())
+
+
+def settings() -> dict:
+    return must("GET", "/api/recurring")["settings"]
+
+
+def folders(g: dict | None = None) -> list[str]:
+    env = os.environ.get("AGENDA_RECURRING_DIRS")
+    if env is not None:
+        return [d for d in env.split(":") if d]
+    return list((g or settings())["dirs"])
+
+
+def scan(dirs: list[str]) -> list[dict]:
+    out = []
+    for d in dirs:
+        root = Path(os.path.expanduser(d)).resolve()
+        entry: dict = {"path": str(root), "defaults": {}, "items": []}
+        out.append(entry)
+        if not root.is_dir():
+            entry["error"] = "folder not found"
+            continue
+        for name in DEFAULTS:
+            if (root / name).exists():
+                try:
+                    entry["defaults"] = load(root / name)
+                except Exception as e:  # noqa: BLE001 - shown on the page, not fatal
+                    entry["error"] = f"{name}: {e}"
+                break
+        for sub in sorted(p for p in root.iterdir() if p.is_dir()):
+            manifest = next((sub / m for m in MANIFESTS if (sub / m).exists()), None)
+            if manifest is None:
+                continue
+            item: dict = {"id": sub.name, "path": str(sub)}
+            try:
+                item["manifest"] = load(manifest)
+            except Exception as e:  # noqa: BLE001
+                item["error"] = f"{manifest.name}: {e}"
+            entry["items"].append(item)
+    return out
+
+
+def sync(dirs: list[str]) -> dict:
+    res = must("PUT", "/api/recurring/sync", {"dirs": scan(dirs)})
+    for err in res.get("errors", []):
+        log(f"sync: {err}")
+    return res
+
+
+# ---------------------------------------------------------------- running
+
+def shell(cmd: str, cwd: Path, timeout: float, env: dict) -> tuple[int | None, str]:
+    """Run a command line; returns (exit code, or None on timeout; combined output)."""
+    try:
+        p = subprocess.run(cmd, shell=True, cwd=cwd, env=env, capture_output=True, text=True,
+                           timeout=timeout, executable="/bin/bash")
+        return p.returncode, (p.stdout + p.stderr).strip()
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"") + (e.stderr or b"")
+        return None, (out.decode(errors="replace") if isinstance(out, bytes) else str(out)).strip()
+
+
+def tail(text: str, lines: int) -> str:
+    return "\n".join(text.splitlines()[-lines:])
+
+
+class Run:
+    def __init__(self, entry: dict, manual: bool, no_agent: bool):
+        self.id = entry["id"]
+        self.e = entry["effective"]["values"]
+        self.name = entry["effective"]["name"]
+        self.home = Path(entry["path"])
+        self.slot = entry.get("slot")
+        self.manual, self.no_agent = manual, no_agent
+        self.run_id: str | None = None
+        self.workdir = (self.home / os.path.expanduser(self.e["workdir"])).resolve()
+        self.env = {**os.environ, "AGENDA_RECURRING_ID": self.id, "AGENDA_RECURRING_DIR": str(self.home)}
+
+    def patch(self, **fields) -> None:
+        if self.run_id:
+            status, res = api("PATCH", f"/api/recurring/{self.id}/runs/{self.run_id}", fields)
+            if status >= 300:
+                log(f"{self.id}: could not record the outcome ({status} {res})")
+
+    def start(self) -> bool:
+        status, res = api("POST", f"/api/recurring/{self.id}/runs",
+                          {"slot": self.slot, "manual": self.manual, "no_agent": self.no_agent})
+        if status == 409:
+            log(f"{self.id}: already running, skipped")
+            return False
+        if status >= 300:
+            log(f"{self.id}: could not start ({status} {res})")
+            return False
+        self.run_id = res["id"]
+        return True
+
+    def go(self) -> str:
+        lines = int(self.e["output_lines"])
+        if self.e["precondition"]:
+            rc, out = shell(self.e["precondition"], self.workdir, duration(self.e["precondition_timeout"]), self.env)
+            if rc != 0:
+                why = "timed out" if rc is None else f"exit {rc}"
+                self.patch(outcome="retry", reason=f"precondition not met ({why})", output_tail=tail(out, lines))
+                return "retry"
+        rc, out = shell(self.e["check"], self.workdir, duration(self.e["check_timeout"]), self.env)
+        out_tail = tail(out, lines)
+        if rc == 0:
+            self.patch(outcome="ok", output_tail=out_tail, reason=None)
+            return "ok"
+        if rc == self.e["retry_exit"]:
+            self.patch(outcome="retry", reason=f"the check could not run (exit {rc})", output_tail=out_tail)
+            return "retry"
+        reason = f"check timed out after {self.e['check_timeout']}" if rc is None else f"check failed (exit {rc})"
+        if self.e["on_failure"] != "agent" or self.no_agent:
+            self.patch(outcome="failed", reason=reason, output_tail=out_tail)
+            return "failed"
+        return self.agent(reason, out, out_tail)
+
+    def agent(self, reason: str, output: str, out_tail: str) -> str:
+        now = dt.datetime.now()
+        run_dir = Path(os.path.expanduser(self.e["runs_dir"])) / self.id / f"{now:%Y-%m-%d_%H%M%S}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self.patch(outcome="agent_running", reason=reason, output_tail=out_tail, run_dir=str(run_dir))
+        vars = {"id": self.id, "name": self.name, "output": output, "run_dir": str(run_dir),
+                "workdir": str(self.workdir), "skill": self.e["agent.skill"], "date": f"{now:%Y-%m-%d}",
+                "slot": self.slot or now.isoformat(timespec="minutes"), "worktree": "", "branch": ""}
+        repo = None
+        cwd = self.workdir
+        try:
+            if self.e["agent.worktree"]:
+                repo = (self.home / os.path.expanduser(self.e["agent.worktree"])).resolve()
+                vars["branch"] = fill(self.e["agent.branch"], vars)
+                vars["worktree"] = str(run_dir / "repo")
+                base = self.e["agent.worktree_base"]
+                subprocess.run(["git", "-C", repo, "fetch", "-q", "origin"], check=True)
+                if base == "origin/HEAD" and subprocess.run(["git", "-C", repo, "rev-parse", "-q", "--verify", base],
+                                                            capture_output=True).returncode:
+                    subprocess.run(["git", "-C", repo, "remote", "set-head", "origin", "--auto"], check=True, capture_output=True)
+                subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "-B", vars["branch"], vars["worktree"], base], check=True)
+                cwd = run_dir
+            prompt = self.e["agent.prompt"]
+            if prompt.startswith("@"):
+                prompt = (self.home / prompt[1:]).read_text()
+            parts = [fill(prompt, vars).strip()]
+            if self.e["agent.skill"]:
+                parts.append(fill(self.e["agent.skill_line"], vars))
+            parts.append(fill(self.e["agent.instructions"], vars))
+            vars["prompt"] = "\n\n".join(parts)
+            (run_dir / "prompt.md").write_text(vars["prompt"])
+            cmd = list(self.e["agent.command"])
+            if not cmd:
+                eng = self.e["agent.engines"][self.e["agent.engine"]]
+                cmd = list(eng["command"])
+                if self.e["agent.model"] and eng.get("model_flag"):
+                    cmd += [eng["model_flag"], self.e["agent.model"]]
+            cmd = [fill(str(c), vars) for c in cmd + list(self.e["agent.args"])]
+            log(f"{self.id}: agent started in {cwd}")
+            timeout = duration(self.e["agent.timeout"])
+            try:
+                with open(run_dir / "transcript.jsonl", "w") as out:
+                    subprocess.run(cmd, cwd=cwd, env=self.env, stdout=out, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                self.patch(outcome="agent_error", reason=f"agent stopped after {self.e['agent.timeout']}")
+                return "agent_error"
+        except Exception as e:  # noqa: BLE001 - the run must not stay "running"
+            self.patch(outcome="agent_error", reason=f"agent could not start: {e}")
+            return "agent_error"
+        finally:
+            if repo is not None and vars["worktree"] and Path(vars["worktree"]).exists():
+                subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", vars["worktree"]])
+        outcome_md = run_dir / "outcome.md"
+        lines = outcome_md.read_text().strip().splitlines() if outcome_md.exists() else []
+        word, _, rest = (lines[0].strip() if lines else "").partition(" ")
+        body = "\n".join(lines[1:]).strip()
+        if word == "done":
+            link = rest.split()[0] if rest.split() else None
+            note = rest[len(link):].strip() if link else rest
+            self.patch(outcome="agent_done", link=link, reason="\n".join(filter(None, [note, body])))
+            return "agent_done"
+        if word == "blocked":
+            self.patch(outcome="agent_blocked", reason="\n".join(filter(None, [rest, body])))
+            return "agent_blocked"
+        self.patch(outcome="agent_error", reason=f"the agent wrote no valid outcome.md: read {run_dir}/transcript.jsonl")
+        return "agent_error"
+
+
+def run_one(entry: dict, manual: bool, no_agent: bool) -> str:
+    r = Run(entry, manual, no_agent)
+    lock_dir = Path(os.path.expanduser(r.e["runs_dir"])) / r.id
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with open(lock_dir / ".lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(f"{r.id}: locked by another runner, skipped")
+            return "locked"
+        if not r.start():
+            return "skipped"
+        try:
+            outcome = r.go()
+        except Exception as e:  # noqa: BLE001
+            r.patch(outcome="failed", reason=f"runner error: {e}")
+            outcome = "failed"
+        log(f"{r.id}: {outcome}")
+        return outcome
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_tick() -> int:
+    g = settings()
+    sync(folders(g))
+    res = must("POST", "/api/recurring/due")
+    for s in res["skipped"]:
+        log(f"{s['recurring_id']}: skipped ({s['reason']})")
+    for entry in res["due"]:
+        run_one(entry, entry["manual"], entry["no_agent"])
+    return 0
+
+
+def cmd_run(args: list[str]) -> int:
+    if "--now" not in args or args.index("--now") + 1 >= len(args):
+        sys.exit("usage: agenda-cron run --now <id> [--no-agent]")
+    rid = args[args.index("--now") + 1]
+    res = sync(folders())
+    item = next((i for i in res["items"] if i["id"] == rid), None)
+    if item is None:
+        sys.exit(f"agenda-cron: no recurring {rid!r} in {folders()}")
+    if item["effective"]["errors"]:
+        sys.exit(f"agenda-cron: {rid} has errors: " + "; ".join(item["effective"]["errors"]))
+    outcome = run_one({**item, "slot": None}, True, "--no-agent" in args)
+    return 0 if outcome == "ok" else 1
+
+
+def cmd_list() -> int:
+    data = must("GET", "/api/recurring")
+    g = data["settings"]
+    print(f"folders: {', '.join(folders(g)) or '(none)'}   tick: {g['tick']}")
+    for it in data["items"]:
+        e = it["effective"]
+        last = it.get("last_run") or {}
+        state = "disabled" if e["values"]["enabled"] is not True else ("ERRORS" if e["errors"] else "ok")
+        print(f"- {it['id']}: {e['name']} [{e['cron']} {e['timezone']}] {state}; last run: "
+              f"{last.get('outcome', 'never')} {last.get('started_at', '')}")
+        for err in e["errors"]:
+            print(f"    ! {err}")
+    return 0
+
+
+PICK = ("import glob,os,re,sys\n"
+        "c=sorted(glob.glob(sys.argv[1]),key=lambda p:[int(x) for x in re.findall(r'\\d+',p)])\n"
+        "os.execv(sys.executable,[sys.executable,c[-1],'tick'])")
+
+
+def cmd_install(args: list[str]) -> int:
+    interval = args[args.index("--interval") + 1] if "--interval" in args else None
+    interval = interval or os.environ.get("AGENDA_RECURRING_TICK") or settings()["tick"]
+    seconds = int(duration(interval))
+    me = Path(__file__).resolve()
+    # A plugin update moves this file to a new version folder: launch the newest one.
+    target = re.sub(r"(/plugins/cache/[^/]+/[^/]+/)[^/]+(/bin/agenda-cron)$", r"\1*\2", str(me))
+    path = os.environ.get("AGENDA_CRON_PATH",
+                          f"{Path.home()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    env = {"PATH": path, "AGENDA_URL": AGENDA}
+    for k in ("AGENDA_RECURRING_DIRS", "AGENDA_UI_URL"):
+        if k in os.environ:
+            env[k] = os.environ[k]
+    python = sys.executable
+    if platform.system() != "Darwin" or "--print" in args:
+        envs = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+        every = max(1, seconds // 60)
+        print(f"# cron (crontab -e):\n*/{every} * * * * {envs} {python} -c {shlex.quote(PICK)} {shlex.quote(target)} >> ~/.agenda-cron.log 2>&1")
+        print(f"\n# systemd user timer: ~/.config/systemd/user/agenda-cron.service\n[Service]\nType=oneshot\n"
+              + "".join(f"Environment={k}={v}\n" for k, v in env.items())
+              + f"ExecStart={python} -c {shlex.quote(PICK)} {target}\n")
+        print(f"# ~/.config/systemd/user/agenda-cron.timer\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec={seconds}s\n"
+              "Persistent=true\n[Install]\nWantedBy=timers.target\n# then: systemctl --user enable --now agenda-cron.timer")
+        return 0
+    plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
+    logf = Path.home() / "Library/Logs/agenda-cron.log"
+    plist.write_bytes(plistlib.dumps({
+        "Label": LABEL, "ProgramArguments": [python, "-c", PICK, target],
+        "StartInterval": seconds, "RunAtLoad": True, "EnvironmentVariables": env,
+        "StandardOutPath": str(logf), "StandardErrorPath": str(logf), "ProcessType": "Background",
+    }))
+    uid = os.getuid()
+    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"], capture_output=True)
+    subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], check=True)
+    print(f"installed {plist}: every {interval}, log {logf}")
+    return 0
+
+
+def cmd_uninstall() -> int:
+    plist = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+    plist.unlink(missing_ok=True)
+    print(f"removed {plist}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else "tick"
+    if cmd == "tick":
+        return cmd_tick()
+    if cmd == "run":
+        return cmd_run(argv[1:])
+    if cmd == "sync":
+        res = sync(folders())
+        print(f"synced {len(res['ids'])}: {', '.join(res['ids'])}")
+        return 0
+    if cmd == "list":
+        return cmd_list()
+    if cmd == "install":
+        return cmd_install(argv[1:])
+    if cmd == "uninstall":
+        return cmd_uninstall()
+    print(__doc__)
+    return 0 if cmd in ("-h", "--help", "help") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
