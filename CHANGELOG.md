@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Recurring checks open the agent where you can see it:** the new key `launcher`
+  (`headless`, `herdr`, `cmux`, `tmux` or `zellij`; default `headless`) runs the agent
+  interactively in a tab of your terminal multiplexer, named after the check, so you can
+  watch and steer it. The runner starts the multiplexer when it is not running
+  (`launcher_start`), opens a terminal window on it when nobody is attached
+  (`launcher_open`), and still records the outcome from `outcome.md`, with the timeout
+  and the lock. When the multiplexer cannot be started the agent runs headless and the
+  run and the card say why; it never falls back silently.
+
+### Changed
+
+- **Clearer Details on a recurring card:** a few plain lines first (when it runs, what
+  it checks, what happens on failure, the last run), then the settings grouped in
+  collapsed sections with readable names, showing only what differs from the default,
+  each with a small badge of where it comes from; **Show all settings** shows the rest.
+
+### Fixed
+
+- **Week grid of the Recurring page:** a slot whose day had a manual run showed
+  "waiting" while the card showed that run's outcome; the slot now shows it too.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added

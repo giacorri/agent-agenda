@@ -103,15 +103,29 @@ export const STATE_ICON: Record<State, string> = {
   planned: 'calendar', disabled: 'close', error: 'alert',
 };
 
-/** Keys shown in a card's effective-settings table, in this order. */
-export const SHOWN_KEYS = [
-  'enabled', 'scope', 'cron', 'days', 'time', 'timezone', 'workdir', 'check', 'check_timeout', 'retry_exit',
-  'precondition', 'precondition_timeout', 'retry_every', 'retry_for', 'catch_up', 'max_lateness',
-  'on_failure', 'pass_note', 'history_keep', 'output_lines', 'runs_dir',
-  'agent.engine', 'agent.command', 'agent.model', 'agent.args', 'agent.prompt', 'agent.skill', 'agent.timeout',
-  'agent.worktree', 'agent.worktree_base', 'agent.branch',
-  'card.title', 'card.scope', 'card.category', 'card.tags', 'card.priority',
+/** Settings of a card's Details, grouped as a person reads them. Each key's label is the
+ *  message `rc_k_<key with dots as underscores>`. */
+export const GROUPS: Array<{ key: 'schedule' | 'check' | 'failure' | 'card' | 'history'; keys: string[] }> = [
+  { key: 'schedule', keys: ['enabled', 'cron', 'days', 'time', 'timezone', 'catch_up', 'max_lateness', 'retry_every', 'retry_for'] },
+  { key: 'check', keys: ['workdir', 'check', 'check_timeout', 'retry_exit', 'precondition', 'precondition_timeout', 'output_lines'] },
+  { key: 'failure', keys: ['on_failure', 'launcher', 'launcher_session', 'launcher_start', 'launcher_open', 'agent.engine', 'agent.model',
+    'agent.command', 'agent.args', 'agent.prompt', 'agent.skill', 'agent.timeout', 'agent.worktree', 'agent.worktree_base', 'agent.branch'] },
+  { key: 'card', keys: ['scope', 'card.title', 'card.scope', 'card.category', 'card.tags', 'card.priority', 'pass_note'] },
+  { key: 'history', keys: ['history_keep', 'runs_dir'] },
 ];
+
+/** A value set by the check, its folder or the agenda, rather than the code default. */
+export const isSet = (it: RecurringItem, key: string): boolean => (it.effective.sources[key] ?? 'builtin') !== 'builtin';
+
+/** Keys of a group to show: only the values that differ from the code default, or all. */
+export const rowsOf = (it: RecurringItem, keys: string[], all: boolean): string[] => keys.filter((k) => all || isSet(it, k));
+
+/** Effective value of a key as shown, with the schedule resolved by the backend. */
+export function valueOf(it: RecurringItem, key: string): string {
+  if (key === 'timezone') return it.effective.timezone;
+  if (key === 'cron') return it.effective.cron ?? '—';
+  return showValue(it.effective.values[key]);
+}
 
 export function showValue(v: unknown): string {
   if (Array.isArray(v)) return v.length ? v.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ') : '—';

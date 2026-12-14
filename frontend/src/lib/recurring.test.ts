@@ -1,6 +1,6 @@
 // Runs under TZ=Europe/Rome (see package.json).
 import { describe, expect, test } from 'bun:test';
-import { hourRange, itemState, offset, place, slotState, startOfWeek, tone, type RecurringItem, type WeekEvent } from './recurring';
+import { GROUPS, hourRange, isSet, itemState, offset, place, rowsOf, slotState, startOfWeek, tone, valueOf, type RecurringItem, type WeekEvent } from './recurring';
 
 const ev = (at: string, extra: Partial<WeekEvent> = {}): WeekEvent =>
   ({ recurring_id: 'a', kind: 'check', at, name: 'A', icon: 'clock', run: null, ...extra });
@@ -40,5 +40,33 @@ describe('recurring page logic', () => {
     expect(itemState(base)).toBe('ok');
     expect(itemState({ ...base, effective: { ...base.effective, errors: ['x'] } })).toBe('error');
     expect(itemState({ ...base, effective: { ...base.effective, values: { enabled: false } } })).toBe('disabled');
+  });
+});
+
+describe('details settings', () => {
+  const it = {
+    effective: {
+      errors: [], cron: '0 9 * * 1', timezone: 'Europe/Rome',
+      values: { enabled: true, check_timeout: '10m', launcher: 'herdr', 'agent.args': ['--a'], retry_every: '1h' },
+      sources: { enabled: 'builtin', check_timeout: 'builtin', launcher: 'global', 'agent.args': 'folder+manifest', timezone: 'manifest' },
+    },
+  } as unknown as RecurringItem;
+
+  test('only values set away from the code default are shown, unless all are asked for', () => {
+    expect(rowsOf(it, ['enabled', 'check_timeout', 'launcher', 'agent.args'], false)).toEqual(['launcher', 'agent.args']);
+    expect(rowsOf(it, ['enabled', 'launcher'], true)).toEqual(['enabled', 'launcher']);
+    expect(isSet(it, 'retry_every')).toBe(false); // no source at all counts as the default
+  });
+
+  test('every shown key sits in exactly one group', () => {
+    const keys = GROUPS.flatMap((g) => g.keys);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).toContain('launcher');
+  });
+
+  test('schedule values come resolved', () => {
+    expect(valueOf(it, 'cron')).toBe('0 9 * * 1');
+    expect(valueOf(it, 'timezone')).toBe('Europe/Rome');
+    expect(valueOf(it, 'agent.args')).toBe('--a');
   });
 });

@@ -40,10 +40,14 @@ export const BUILTIN: Obj = {
   history_keep: 50,
   output_lines: 40,
   runs_dir: '~/.local/state/agent-agenda/recurring',
+  launcher: 'headless',
+  launcher_session: '',
+  launcher_start: '',
+  launcher_open: '',
   'agent.engine': 'claude',
   'agent.engines': {
-    claude: { command: ['claude', '-p', '{prompt}', '--output-format', 'stream-json', '--verbose'], model_flag: '--model' },
-    codex: { command: ['codex', 'exec', '{prompt}'], model_flag: '-m' },
+    claude: { command: ['claude', '-p', '{prompt}', '--output-format', 'stream-json', '--verbose'], interactive: ['claude', '{prompt}'], model_flag: '--model' },
+    codex: { command: ['codex', 'exec', '{prompt}'], interactive: ['codex', '{prompt}'], model_flag: '-m' },
   },
   'agent.command': [],
   'agent.args': [],
@@ -75,6 +79,8 @@ const DURATIONS = ['check_timeout', 'precondition_timeout', 'retry_every', 'retr
 // hold a deny list every check shares while each manifest adds its own flags.
 const CONCAT = new Set(['agent.args']);
 export const ON_FAILURE = ['agent', 'card', 'nothing'];
+// Where the agent runs: headless (no terminal), or visible in a terminal multiplexer.
+export const LAUNCHERS = ['headless', 'herdr', 'cmux', 'tmux', 'zellij'];
 
 function read(o: Obj | undefined, key: string): unknown {
   if (!o) return undefined;
@@ -138,6 +144,7 @@ export function resolve(id: string, manifest: Obj, folder: Obj, global: Obj): Ef
     try { parseDuration(values[key]); } catch (e) { errors.push(`${key}: ${(e as Error).message}`); }
   }
   if (!ON_FAILURE.includes(values.on_failure as string)) errors.push(`on_failure must be one of ${ON_FAILURE.join(', ')}`);
+  if (!LAUNCHERS.includes(values.launcher as string)) errors.push(`launcher must be one of ${LAUNCHERS.join(', ')}`);
   const engines = values['agent.engines'] as Obj;
   const command = values['agent.command'] as unknown[];
   if (!command.length && !(engines[values['agent.engine'] as string])) {

@@ -67,6 +67,15 @@ describe('effective settings', () => {
     expect(e.sources['agent.args']).toBe('global+folder+manifest');
   });
 
+  test('the launcher is headless by default and resolves like any key', () => {
+    const cron = { cron: '0 9 * * 1' };
+    expect([resolve('x', cron, {}, {}).values.launcher, resolve('x', cron, {}, {}).sources.launcher]).toEqual(['headless', 'builtin']);
+    const g = resolve('x', cron, {}, { launcher: 'herdr', launcher_open: 'open -a iTerm {file}' });
+    expect([g.values.launcher, g.sources.launcher, g.sources.launcher_open]).toEqual(['herdr', 'global', 'global']);
+    expect(resolve('x', cron, { launcher: 'cmux' }, { launcher: 'herdr' }).values.launcher).toBe('cmux');
+    expect(resolve('x', { ...cron, launcher: 'screen' }, {}, {}).errors.some((x) => x.startsWith('launcher must be one of'))).toBe(true);
+  });
+
   test('typos, wrong types and a missing schedule are reported, not ignored', () => {
     const e = resolve('x', { chek: './c.sh', retry_exit: 'two', on_failure: 'panic', agent: { modle: 'x' } }, {}, {});
     expect(e.errors).toContain('unknown key chek (manifest)');
@@ -195,6 +204,20 @@ describe('week and API', () => {
     expect(ev.map((e) => [e.kind, e.at, e.run?.outcome ?? null])).toEqual([
       ['upstream', '2026-12-14T06:00:00.000Z', null],
       ['check', '2026-12-14T08:00:00.000Z', 'ok'],
+    ]);
+  });
+
+  test('a manual run of the same local day gives the slot its outcome, as on the card', () => {
+    sync({ cron: '0 9 * * 1', timezone: 'Europe/Rome' });
+    const r = startRun(db, 'images', { manual: true }, new Date('2026-12-14T14:19:00Z'));
+    if (r.ok) finishRun(db, r.run.id, { outcome: 'failed', reason: 'check failed (exit 1)' }, new Date('2026-12-14T14:20:00Z'), noop, noop);
+    // A manual run on another day leaves that day's slot alone.
+    const other = startRun(db, 'images', { manual: true }, new Date('2026-12-16T10:00:00Z'));
+    if (other.ok) finishRun(db, other.run.id, { outcome: 'ok' }, new Date('2026-12-16T10:01:00Z'), noop, noop);
+    const ev = weekEvents(db, new Date('2026-12-13T23:00:00Z'), new Date('2026-12-27T23:00:00Z'));
+    expect(ev.map((e) => [e.at, e.run?.outcome ?? null])).toEqual([
+      ['2026-12-14T08:00:00.000Z', 'failed'],
+      ['2026-12-21T08:00:00.000Z', null],
     ]);
   });
 

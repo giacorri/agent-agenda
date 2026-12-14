@@ -28,9 +28,12 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from agenda_launch import LAUNCHERS, LaunchError
 
 try:
     import tomllib  # Python 3.11+
@@ -164,10 +167,14 @@ class Run:
         self.slot = entry.get("slot")
         self.manual, self.no_agent = manual, no_agent
         self.run_id: str | None = None
+        self.notes: list[str] = []  # where the agent ran, or why not visibly: kept on every reason
+        self.reason = ""
         self.workdir = (self.home / os.path.expanduser(self.e["workdir"])).resolve()
         self.env = {**os.environ, "AGENDA_RECURRING_ID": self.id, "AGENDA_RECURRING_DIR": str(self.home)}
 
     def patch(self, **fields) -> None:
+        if fields.get("reason") is not None and self.notes:
+            fields["reason"] = "\n".join([*self.notes, fields["reason"]])
         if self.run_id:
             status, res = api("PATCH", f"/api/recurring/{self.id}/runs/{self.run_id}", fields)
             if status >= 300:
@@ -205,6 +212,7 @@ class Run:
         if self.e["on_failure"] != "agent" or self.no_agent:
             self.patch(outcome="failed", reason=reason, output_tail=out_tail)
             return "failed"
+        self.reason = reason
         return self.agent(reason, out, out_tail)
 
     def agent(self, reason: str, output: str, out_tail: str) -> str:
@@ -217,6 +225,7 @@ class Run:
                 "slot": self.slot or now.isoformat(timespec="minutes"), "worktree": "", "branch": ""}
         repo = None
         cwd = self.workdir
+        keep_worktree = False
         try:
             if self.e["agent.worktree"]:
                 repo = (self.home / os.path.expanduser(self.e["agent.worktree"])).resolve()
@@ -238,13 +247,20 @@ class Run:
             parts.append(fill(self.e["agent.instructions"], vars))
             vars["prompt"] = "\n\n".join(parts)
             (run_dir / "prompt.md").write_text(vars["prompt"])
-            cmd = list(self.e["agent.command"])
-            if not cmd:
-                eng = self.e["agent.engines"][self.e["agent.engine"]]
-                cmd = list(eng["command"])
-                if self.e["agent.model"] and eng.get("model_flag"):
-                    cmd += [eng["model_flag"], self.e["agent.model"]]
-            cmd = [fill(str(c), vars) for c in cmd + list(self.e["agent.args"])]
+            launcher = self.e["launcher"]
+            if launcher != "headless":
+                try:
+                    mux, handle, where = self.open_visible(launcher, self.command(vars, True), cwd, run_dir, repo, vars)
+                except Exception as e:  # noqa: BLE001 - any launcher failure before the agent started
+                    # Never a silent headless: the reason lands in the history and on the card.
+                    why = str(e) if isinstance(e, LaunchError) else f"{type(e).__name__}: {e}"
+                    self.notes.append(f"Could not open the agent in {launcher} ({why}): it ran headless instead.")
+                    log(f"{self.id}: {self.notes[-1]}")
+                    self.patch(reason=reason)
+                else:
+                    outcome, keep_worktree = self.wait_visible(mux, handle, where, run_dir)
+                    return outcome
+            cmd = self.command(vars, False)
             log(f"{self.id}: agent started in {cwd}")
             timeout = duration(self.e["agent.timeout"])
             try:
@@ -258,8 +274,66 @@ class Run:
             self.patch(outcome="agent_error", reason=f"agent could not start: {e}")
             return "agent_error"
         finally:
-            if repo is not None and vars["worktree"] and Path(vars["worktree"]).exists():
+            if not keep_worktree and repo is not None and vars["worktree"] and Path(vars["worktree"]).exists():
                 subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", vars["worktree"]])
+        return self.record(run_dir, f"read {run_dir}/transcript.jsonl")
+
+    def command(self, vars: dict, interactive: bool) -> list[str]:
+        cmd = list(self.e["agent.command"])
+        if not cmd:
+            eng = self.e["agent.engines"][self.e["agent.engine"]]
+            cmd = list(eng.get("interactive") or eng["command"]) if interactive else list(eng["command"])
+            if self.e["agent.model"] and eng.get("model_flag"):
+                cmd += [eng["model_flag"], self.e["agent.model"]]
+        return [fill(str(c), vars) for c in cmd + list(self.e["agent.args"])]
+
+    def open_visible(self, launcher: str, cmd: list[str], cwd: Path, run_dir: Path, repo: Path | None,
+                     vars: dict) -> tuple[object, str, str]:
+        """Start the agent interactively in a multiplexer tab, starting the multiplexer
+        (and a window on it) when needed. Raises before the agent started, never after."""
+        mux = LAUNCHERS[launcher](self.e, run_dir, self.env, lambda m: log(f"{self.id}: {m}"))
+        env = {k: v for k, v in self.env.items() if k.startswith("AGENDA_")}
+        lines = ["#!/bin/bash", f": > {shlex.quote(str(run_dir / 'started'))}", f"cd {shlex.quote(str(cwd))} || exit 1"]
+        lines += [f"export {k}={shlex.quote(v)}" for k, v in sorted(env.items())]
+        lines += [shlex.join(cmd), f"echo $? > {shlex.quote(str(run_dir / 'exit'))}"]
+        if repo is not None and vars["worktree"]:
+            # The pane outlives the runner when the agent stays open after its outcome:
+            # the worktree is removed when the agent exits, not when the runner returns.
+            lines.append(f"git -C {shlex.quote(str(repo))} worktree remove --force {shlex.quote(vars['worktree'])}")
+        script = run_dir / "launch.sh"
+        script.write_text("\n".join(lines) + "\n")
+        mux.ensure()
+        handle = mux.spawn(self.id, cwd, script)
+        try:
+            mux.show()
+        except Exception as e:  # noqa: BLE001 - the agent runs already: a missing window is not a failure
+            log(f"{self.id}: could not open a window on {launcher}: {e}")
+        where = f"{launcher} {handle}".strip()
+        log(f"{self.id}: agent started in {where} ({cwd})")
+        self.notes.append(f"Agent opened in {where}.")
+        self.patch(reason=self.reason)
+        return mux, handle, where
+
+    def wait_visible(self, mux, handle: str, where: str, run_dir: Path) -> tuple[str, bool]:
+        """Wait for outcome.md, the end of the agent, or the timeout. Returns (outcome,
+        worktree left to the pane, which removes it when the agent exits)."""
+        deadline = time.monotonic() + duration(self.e["agent.timeout"])
+        while True:
+            if outcome_line(run_dir):
+                time.sleep(2)  # let the agent finish writing the file
+                return self.record(run_dir, f"the agent in {where} ended without a valid outcome.md"), True
+            if (run_dir / "exit").exists():
+                return self.record(run_dir, f"the agent in {where} exited without writing it"), False
+            if time.monotonic() > deadline:
+                mux.close(handle)
+                self.patch(outcome="agent_error", reason=f"agent stopped after {self.e['agent.timeout']} ({where} closed)")
+                return "agent_error", False
+            if not mux.alive(handle):
+                self.patch(outcome="agent_error", reason=f"{where} was closed before the agent wrote outcome.md")
+                return "agent_error", False
+            time.sleep(3)
+
+    def record(self, run_dir: Path, missing: str) -> str:
         outcome_md = run_dir / "outcome.md"
         lines = outcome_md.read_text().strip().splitlines() if outcome_md.exists() else []
         word, _, rest = (lines[0].strip() if lines else "").partition(" ")
@@ -272,8 +346,17 @@ class Run:
         if word == "blocked":
             self.patch(outcome="agent_blocked", reason="\n".join(filter(None, [rest, body])))
             return "agent_blocked"
-        self.patch(outcome="agent_error", reason=f"the agent wrote no valid outcome.md: read {run_dir}/transcript.jsonl")
+        self.patch(outcome="agent_error", reason=f"the agent wrote no valid outcome.md: {missing}")
         return "agent_error"
+
+
+def outcome_line(run_dir: Path) -> bool:
+    f = run_dir / "outcome.md"
+    try:
+        first = f.read_text().strip().splitlines()[0].split()
+    except (OSError, IndexError):
+        return False
+    return bool(first) and first[0] in ("done", "blocked")
 
 
 def run_one(entry: dict, manual: bool, no_agent: bool) -> str:

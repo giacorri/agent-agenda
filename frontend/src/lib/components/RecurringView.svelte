@@ -12,8 +12,8 @@
   import Icon from './Icon.svelte';
   import ScopeIcon from './ScopeIcon.svelte';
   import {
-    addDays, dayIndex, hourRange, itemState, offset, place, showValue, slotState, startOfWeek, tone,
-    SHOWN_KEYS, STATE_ICON, type RecurringItem, type RecurringRun, type RecurringSettings, type State, type WeekEvent,
+    addDays, dayIndex, hourRange, isSet, itemState, offset, place, rowsOf, slotState, startOfWeek, tone, valueOf,
+    GROUPS, STATE_ICON, type RecurringItem, type RecurringRun, type RecurringSettings, type State, type WeekEvent,
   } from '$lib/recurring';
 
   const HOUR_PX = 72;
@@ -28,6 +28,7 @@
   let selected = $state<string | null>(null);
   let loaded = $state(false);
   let cardEls: Record<string, HTMLElement> = {};
+  let showAll = $state<Record<string, boolean>>({});
 
   const days = $derived(Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)));
   const thisWeek = $derived(startOfWeek(now).getTime() === weekStart.getTime());
@@ -80,8 +81,18 @@
   }[x]?.() ?? x)).join(' + ');
   const onFailure = (it: RecurringItem): string => {
     const v = it.effective.values;
-    if (v.on_failure === 'agent') return m.rc_onfail_agent({ engine: String(v['agent.command'] && (v['agent.command'] as unknown[]).length ? (v['agent.command'] as unknown[])[0] : v['agent.engine']) });
+    const cmd = v['agent.command'] as unknown[];
+    const engine = String(cmd?.length ? cmd[0] : v['agent.engine']);
+    if (v.on_failure === 'agent' && v.launcher && v.launcher !== 'headless') return m.rc_onfail_agent_visible({ engine, launcher: String(v.launcher) });
+    if (v.on_failure === 'agent') return m.rc_onfail_agent({ engine });
     return v.on_failure === 'card' ? m.rc_onfail_card() : m.rc_onfail_nothing();
+  };
+  const groupLabel = (g: string): string => ({
+    schedule: m.rc_g_schedule, check: m.rc_g_check, failure: m.rc_g_failure, card: m.rc_g_card, history: m.rc_g_history,
+  }[g]?.() ?? g);
+  const keyLabel = (k: string): string => {
+    const f = (m as unknown as Record<string, (() => string) | undefined>)[`rc_k_${k.replace('.', '_')}`];
+    return f ? f() : k;
   };
   const scopeOf = (key: unknown) => $scopes.find((s) => s.key === key);
   const hhmm = (d: Date) => fmt(d, { hour: '2-digit', minute: '2-digit' });
@@ -183,52 +194,61 @@
             {/if}
             <details>
               <summary>{m.rc_details()}</summary>
-              <dl>
-                {#if v.description}<dt>{m.rc_what()}</dt><dd>{v.description}</dd>{/if}
-                {#if v.why}<dt>{m.rc_why()}</dt><dd>{v.why}</dd>{/if}
-                <dt>{m.rc_on_failure()}</dt><dd>{onFailure(it)}</dd>
+              <ul class="sum">
+                {#if v.description}<li><Icon name="search" size={13} /><span>{v.description}{#if v.why}<small>{v.why}</small>{/if}</span></li>{/if}
+                <li><Icon name="calendar" size={13} /><span>{m.rc_sum_when({ when: whenText(it.id), tz: it.effective.timezone })}{#if v.precondition}; {m.rc_sum_retry({ every: String(v.retry_every), limit: String(v.retry_for) })}{/if}</span></li>
+                <li><Icon name="check" size={13} /><span>{m.rc_sum_check({ check: String(v.check), timeout: String(v.check_timeout) })}</span></li>
+                <li><Icon name="bot" size={13} /><span>{onFailure(it)}</span></li>
                 {#if upstreamOf(it.id).length}
-                  <dt>{m.rc_upstream_events()}</dt>
-                  <dd><ul class="ups">{#each upstreamOf(it.id) as u (u.at + u.name)}<li><span class="tm">{fmt(u.at, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>{u.name}</li>{/each}</ul></dd>
+                  <li><Icon name="clock" size={13} /><span>{m.rc_upstream_events()}: {upstreamOf(it.id).map((u) => `${fmt(u.at, { weekday: 'short', hour: '2-digit', minute: '2-digit' })} ${u.name}`).join(' · ')}</span></li>
                 {/if}
+                <li class="t-{tone(s)}"><Icon name={STATE_ICON[s]} size={13} /><span>{#if it.last_run}{m.rc_sum_last({ when: fmtDayTimeNum(it.last_run.started_at), state: stateLabel(it.last_run.outcome) })}{:else}{m.rc_sum_never()}{/if}</span></li>
                 {#if it.effective.errors.length}
-                  <dt class="bad">{m.rc_errors()}</dt><dd><ul class="errs">{#each it.effective.errors as e (e)}<li>{e}</li>{/each}</ul></dd>
+                  <li class="t-bad"><Icon name="alert" size={13} /><span>{m.rc_errors()}: {it.effective.errors.join('; ')}</span></li>
                 {/if}
-                <dt>{m.rc_history()}</dt>
-                <dd class="hist">
-                  {#each (history[it.id] ?? []).slice(0, 12) as r (r.id)}
-                    {#if r.link}
-                      <a class="b t-{tone(r.outcome)}" href={r.link} target="_blank" rel="noopener" title={r.reason ?? ''}><Icon name={STATE_ICON[r.outcome]} size={11} />{fmtDayTimeNum(r.started_at)}</a>
-                    {:else}
-                      <span class="b t-{tone(r.outcome)}" title="{stateLabel(r.outcome)}{r.reason ? ` · ${r.reason}` : ''}"><Icon name={STATE_ICON[r.outcome]} size={11} />{fmtDayTimeNum(r.started_at)}</span>
-                    {/if}
-                  {:else}<span class="muted">{m.rc_no_runs()}</span>{/each}
-                </dd>
-                {#if it.last_run?.reason || it.last_run?.output_tail}
-                  <dt>{m.rc_last_output()}</dt>
-                  <dd>{#if it.last_run.reason}<p class="reason">{it.last_run.reason}</p>{/if}{#if it.last_run.output_tail}<pre>{it.last_run.output_tail}</pre>{/if}</dd>
-                {/if}
-                {#if it.last_run?.run_dir}<dt>{m.rc_run_dir()}</dt><dd><code>{it.last_run.run_dir}</code></dd>{/if}
-                <dt>{m.rc_folder()}</dt><dd><code>{it.path}</code> <span class="muted">{m.rc_synced({ when: fmtDayTimeNum(it.synced_at) })}</span></dd>
-              </dl>
-              <table class="eff">
-                <caption>{m.rc_effective()}</caption>
-                <thead><tr><th>{m.rc_key()}</th><th>{m.rc_value()}</th><th>{m.rc_source()}</th></tr></thead>
-                <tbody>
-                  {#each SHOWN_KEYS as k (k)}
-                    <tr class:own={it.effective.sources[k] !== 'builtin'}>
-                      <td><code>{k}</code></td>
-                      <td>{k === 'timezone' ? it.effective.timezone : k === 'cron' ? (it.effective.cron ?? '—') : showValue(v[k])}</td>
-                      <td class="src">{sourceLabel(it.effective.sources[k] ?? 'builtin')}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
+              </ul>
+              <div class="hist">
+                {#each (history[it.id] ?? []).slice(0, 12) as r (r.id)}
+                  {#if r.link}
+                    <a class="b t-{tone(r.outcome)}" href={r.link} target="_blank" rel="noopener" title={r.reason ?? ''}><Icon name={STATE_ICON[r.outcome]} size={11} />{fmtDayTimeNum(r.started_at)}</a>
+                  {:else}
+                    <span class="b t-{tone(r.outcome)}" title="{stateLabel(r.outcome)}{r.reason ? ` · ${r.reason}` : ''}"><Icon name={STATE_ICON[r.outcome]} size={11} />{fmtDayTimeNum(r.started_at)}</span>
+                  {/if}
+                {/each}
+              </div>
               <div class="actions">
                 <button onclick={() => runNow(it.id, false)} disabled={!!it.effective.errors.length}><Icon name="rocket" size={12} /> {m.rc_run_now()}</button>
                 <button onclick={() => runNow(it.id, true)} disabled={!!it.effective.errors.length}><Icon name="check" size={12} /> {m.rc_run_check_only()}</button>
               </div>
               {#if it.run_request}<p class="muted req">{m.rc_run_requested({ when: fmtDayTimeNum(it.run_request.at) })}</p>{/if}
+
+              {#if it.last_run?.reason || it.last_run?.output_tail}
+                <details class="grp">
+                  <summary>{m.rc_g_output()}</summary>
+                  {#if it.last_run.reason}<p class="reason">{it.last_run.reason}</p>{/if}
+                  {#if it.last_run.output_tail}<pre>{it.last_run.output_tail}</pre>{/if}
+                  {#if it.last_run.run_dir}<p class="muted"><code>{it.last_run.run_dir}</code></p>{/if}
+                </details>
+              {/if}
+              {#each GROUPS as g (g.key)}
+                {@const rows = rowsOf(it, g.keys, !!showAll[it.id])}
+                {@const set = g.keys.filter((k) => isSet(it, k)).length}
+                {#if rows.length || g.key === 'history'}
+                  <details class="grp">
+                    <summary>{groupLabel(g.key)} <span class="cnt">{set ? m.rc_g_set({ n: String(set) }) : m.rc_g_default()}</span></summary>
+                    <dl class="kv">
+                      {#each rows as k (k)}
+                        <dt>{keyLabel(k)}</dt>
+                        <dd><span class="val">{valueOf(it, k)}</span>{#if isSet(it, k)}<span class="src">{sourceLabel(it.effective.sources[k])}</span>{/if}</dd>
+                      {/each}
+                      {#if g.key === 'history'}
+                        <dt>{m.rc_folder()}</dt><dd><span class="val">{it.path}</span> <span class="muted">{m.rc_synced({ when: fmtDayTimeNum(it.synced_at) })}</span></dd>
+                      {/if}
+                    </dl>
+                  </details>
+                {/if}
+              {/each}
+              <button class="link toggle" onclick={() => (showAll[it.id] = !showAll[it.id])}>{showAll[it.id] ? m.rc_show_set() : m.rc_show_all()}</button>
             </details>
           </section>
         {/each}
@@ -302,24 +322,27 @@
   .link:hover { color: var(--link-hover); }
   details summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); }
   details[open] summary { margin-bottom: 8px; }
-  dl { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; font-size: 12.5px; }
-  dt { color: var(--text-muted); }
-  dt.bad { color: var(--red); }
-  dd { min-width: 0; overflow-wrap: anywhere; }
-  .ups, .errs { list-style: none; display: flex; flex-direction: column; gap: 3px; }
-  .errs li { color: var(--red); }
-  .tm { font-size: 11px; font-weight: 700; background: var(--bg-glass); border-radius: 4px; padding: 0 5px; margin-right: 6px; font-variant-numeric: tabular-nums; }
-  .hist { display: flex; flex-wrap: wrap; gap: 4px; }
+  /* Details: a plain-language summary, then collapsed groups of the settings that are set. */
+  .sum { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
+  .sum li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; }
+  .sum li :global(svg) { margin-top: 2px; color: var(--text-muted); }
+  .sum li[class*='t-'] :global(svg), .sum li[class*='t-'] { color: var(--c); }
+  .sum small { display: block; color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+  .hist { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .grp { border-top: 1px solid var(--border-glass); padding-top: 6px; margin-top: 6px; }
+  .grp summary { font-size: 12.5px; color: var(--text-primary); font-weight: 600; }
+  .grp[open] summary { margin-bottom: 6px; }
+  .cnt { font-weight: 400; color: var(--text-muted); font-size: 11.5px; margin-left: 4px; }
+  .kv { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 5px 10px; font-size: 12px; }
+  .kv dt { color: var(--text-muted); }
+  .kv dd { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+  .kv .val { color: var(--text-primary); overflow-wrap: anywhere; font: 11.5px ui-monospace, Menlo, monospace; }
+  .kv .src { font-size: 10.5px; color: var(--text-muted); background: var(--bg-glass); border: 1px solid var(--border-glass); border-radius: 99px; padding: 0 6px; white-space: nowrap; }
+  .toggle { margin-top: 8px; }
   .b { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; padding: 1px 6px; border-radius: 5px; background: var(--cd); color: var(--c); border: 1px solid var(--c); text-decoration: none; }
   .reason { white-space: pre-wrap; margin-bottom: 4px; }
   pre { white-space: pre-wrap; font: 11.5px/1.4 ui-monospace, Menlo, monospace; background: rgba(0,0,0,0.25); border: 1px solid var(--border-glass); border-radius: 6px; padding: 6px 8px; max-height: 220px; overflow: auto; }
   code { font: 11.5px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
-  .eff { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 10px; }
-  .eff caption { text-align: left; font-size: 12px; color: var(--text-muted); margin-bottom: 4px; }
-  .eff th { text-align: left; font-weight: 600; color: var(--text-muted); border-bottom: 1px solid var(--border-glass); padding: 3px 4px; }
-  .eff td { padding: 2px 4px; border-bottom: 1px solid rgba(255,255,255,0.04); vertical-align: top; overflow-wrap: anywhere; }
-  .eff tr:not(.own) td { color: var(--text-muted); }
-  .eff .src { white-space: nowrap; }
   .actions { display: flex; gap: 6px; margin-top: 10px; }
   .actions button { display: inline-flex; align-items: center; gap: 4px; background: var(--bg-glass); border: 1px solid var(--border-glass); color: var(--text-primary); padding: 4px 10px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px; }
   .actions button:hover:not(:disabled) { background: var(--accent-dim); border-color: var(--accent-border); }

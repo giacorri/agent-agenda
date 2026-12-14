@@ -350,7 +350,11 @@ export function weekEvents(db: Database, from: Date, to: Date): WeekEvent[] {
     if (e.cron && e.values.enabled === true) {
       for (const at of occurrences(parseCron(e.cron), e.timezone, from, to)) {
         const iso = at.toISOString();
-        const mine = runs.filter((r) => r.recurring_id === item.id && r.slot === iso);
+        // A manual run (no slot) counts for the slot of its own local day, so the grid
+        // shows the same latest outcome as the card instead of "waiting".
+        const day = localDate(at, e.timezone);
+        const mine = runs.filter((r) => r.recurring_id === item.id
+          && (r.slot === iso || (r.slot === null && localDate(new Date(r.started_at), e.timezone) === day)));
         out.push({ recurring_id: item.id, kind: 'check', at: iso, name: e.name, icon: e.values.icon as string, run: mine.at(-1) ?? null });
       }
     }

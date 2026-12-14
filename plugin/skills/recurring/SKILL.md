@@ -33,8 +33,9 @@ How a run goes, every time the runner ticks (default every 15 minutes):
    Exit 0 → `ok`, nothing else happens (a green mark on the page only). Exit
    `retry_exit` → `retry`. Any other exit → failure.
 4. On failure with `on_failure = "agent"`: a run folder is created, optionally a git
-   worktree on a fresh branch, and the agent engine runs headless with the prompt and
-   the check's output. It writes `outcome.md` (`done <link>` or `blocked <reason>`).
+   worktree on a fresh branch, and the agent engine runs with the prompt and the check's
+   output: headless, or visible in a terminal multiplexer (`launcher`, below). It writes
+   `outcome.md` (`done <link>` or `blocked <reason>`).
 5. A failure writes to **one agenda card per recurring**: created at the first failure,
    a note on each later one while the card is open; a closed card means the next
    failure opens a new one. Merging stays human.
@@ -83,6 +84,37 @@ cron = "0 6 * * 1"
 timezone = "UTC"
 ```
 
+## Watch the agent: `launcher`
+
+`launcher = "headless"` (the default) runs the agent with no terminal and keeps its
+transcript in the run folder. `herdr`, `cmux`, `tmux` or `zellij` run it interactively
+(the engine's `interactive` command, e.g. `claude <prompt>`) in a tab named after the
+recurring, so you can read and steer it:
+
+| Launcher | Where the agent opens | Started when not running (`launcher_start`) |
+|---|---|---|
+| `herdr` | a tab in the workspace `recurring` (created if missing) of session `launcher_session` (empty: the default session) | `herdr [--session S] server` |
+| `cmux` | a new workspace named after the recurring | `open -a cmux` (macOS) |
+| `tmux` | a window of session `launcher_session` (default `agenda`) | `tmux new-session -d -s S` |
+| `zellij` | a pane of session `launcher_session` (default `agenda`) | `zellij attach --create-background S` |
+
+- When nobody is looking at herdr, tmux or zellij (no client attached), the runner opens
+  a terminal window on it with `launcher_open`: a command line where `{path}` (raw) or
+  `{file}` (shell-quoted) is a script that attaches, and `{attach}` the attach command.
+  Default on macOS: `open {file}` (the app that opens `.command` files, usually
+  Terminal). For iTerm2, which runs a command only through AppleScript:
+  `launcher_open = "osascript -e 'tell application \"iTerm\" to create window with default profile command \"{path}\"'"`
+  (the first time, macOS asks to let the runner control iTerm). Elsewhere it is empty:
+  the runner logs the attach command instead.
+- The runner waits for `outcome.md`, the agent's exit, or `agent.timeout` (then it closes
+  the tab). An interactive agent stays open after its outcome: the run is recorded, the
+  tab stays for you, and the worktree is removed when the agent exits.
+- The multiplexer cannot be started, or the agent does not come up in it: the agent runs
+  headless and the run's reason (so the card's note) starts with why. Never silently.
+- To use it everywhere, set it in the agenda: `set-settings.sh 'recurring.defaults={"launcher":"herdr"}'`
+  (merge it with any defaults you already have); a folder's `defaults.toml` or a manifest
+  can still choose another.
+
 ## Where each value comes from
 
 Every key resolves from, in order: the **manifest**, the folder's **defaults.toml**,
@@ -122,8 +154,12 @@ Paths are relative to the recurring's folder; `~` works.
 | `history_keep` | `50` | Runs kept per recurring. |
 | `output_lines` | `40` | Lines of check output kept with a run (the agent always gets all of it). |
 | `runs_dir` | `~/.local/state/agent-agenda/recurring` | Where agent runs keep `prompt.md`, `transcript.jsonl`, `outcome.md`. |
+| `launcher` | `headless` | Where the agent runs: `headless`, `herdr`, `cmux`, `tmux`, `zellij` (see above). |
+| `launcher_session` | `""` | Session of the multiplexer (herdr: empty = default session; tmux, zellij: `agenda`). |
+| `launcher_start` | per multiplexer | Command line that starts the multiplexer when it is not running (`{session}` allowed). |
+| `launcher_open` | `open {file}` on macOS | Command line that opens a terminal window on it when no client is attached. |
 | `agent.engine` | `claude` | Key of `agent.engines`. |
-| `agent.engines` | `claude`, `codex` | Table of engines: `{ command = [...], model_flag = "--model" }`; `{prompt}` in `command` is replaced. Add your own. |
+| `agent.engines` | `claude`, `codex` | Table of engines: `{ command = [...], interactive = [...], model_flag = "--model" }`; `{prompt}` is replaced; `interactive` is what a launcher runs. Add your own. |
 | `agent.command` | `[]` | A full command line instead of the engine's (placeholders allowed). |
 | `agent.model` | `""` | Passed with the engine's `model_flag` when set. |
 | `agent.args` | `[]` | Extra arguments (tool permissions, flags); adds up across layers. |
@@ -167,5 +203,8 @@ Agenda settings (`set-settings.sh` or the settings API): `recurring.dirs`,
   (`~/Library/Logs/agenda-cron.log` on macOS) and `launchctl print gui/$(id -u)/com.agent-agenda.cron`.
 - A run stuck "in progress" is closed as `agent_error` once it is older than its
   timeouts plus one tick.
-- The agent did something odd: read `<run_dir>/transcript.jsonl` and `prompt.md`.
+- The agent did something odd: read `<run_dir>/transcript.jsonl` (headless) and `prompt.md`;
+  with a launcher, its tab, and `launch.sh` / `launcher.log` in the run folder.
+- It ran headless although `launcher` is set: the run's reason says why (multiplexer not
+  on the runner's `PATH`, not started within its wait, agent not up in the tab).
 - API: `GET /api/recurring`, `GET /api/recurring/<id>` (history), see `docs/agent-api.md`.

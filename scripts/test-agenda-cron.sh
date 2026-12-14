@@ -2,18 +2,23 @@
 # test-agenda-cron — the host runner against a real backend on a throwaway database:
 # a passing check, a failing one without agent (writes the card), a failing one with a
 # stand-in agent in a git worktree (outcome.md read back), the retry exit code, and a
-# precondition that is not met. Needs bun and python3 >= 3.11.
+# precondition that is not met; with tmux installed, an agent opened visibly in a tmux
+# window (the runner starts tmux and asks for a window on it); and a launcher that
+# cannot start falling back to headless with the reason recorded. Needs bun and
+# python3 >= 3.11.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
 port=$((20000 + RANDOM % 20000))
 (cd "$root/backend" && PORT=$port DB_PATH="$tmp/test.db" exec bun run src/index.ts >"$tmp/backend.log" 2>&1) &
 backend=$!
-trap 'set +e; kill $backend 2>/dev/null; wait $backend 2>/dev/null; rm -rf "$tmp"' EXIT
+export TMUX_TMPDIR="$tmp/tmux"
+mkdir -p "$TMUX_TMPDIR"
+trap 'set +e; command -v tmux >/dev/null && tmux kill-server 2>/dev/null; kill $backend 2>/dev/null; wait $backend 2>/dev/null; rm -rf "$tmp"' EXIT
 export AGENDA_URL=http://localhost:$port AGENDA_RECURRING_DIRS="$tmp/checks"
 for _ in $(seq 50); do curl -fs "$AGENDA_URL/api/health" >/dev/null && break; sleep 0.1; done
 
-mkdir -p "$tmp/checks"/{pass,fail,agent,later,closed}
+mkdir -p "$tmp/checks"/{pass,fail,agent,later,closed,fallback,visible}
 cat >"$tmp/checks/defaults.toml" <<EOF
 timezone = "UTC"
 runs_dir = "$tmp/runs"
@@ -35,6 +40,33 @@ worktree = "$tmp/clone"
 worktree_base = "origin/main"
 command = ["sh", "-c", "test -d repo && grep -q 'Fix agent: red' {run_dir}/prompt.md && printf 'done https://example.test/pr/1\\\\nfixed\\\\n' > {run_dir}/outcome.md"]
 EOF
+# Stand-in agents: write outcome.md from the run folder they are given.
+cat >"$tmp/blocked-agent.sh" <<'EOF'
+printf 'blocked needs a person\n' > "$1/outcome.md"
+EOF
+cat >"$tmp/visible-agent.sh" <<'EOF'
+# Interactive agents stay open after their outcome: the runner must not wait for the exit.
+test -n "$AGENDA_URL" && grep -q 'Fix visible: red' "$1/prompt.md" && printf 'done https://example.test/pr/2\n' > "$1/outcome.md"
+sleep 30
+EOF
+cat >"$tmp/checks/fallback/recurring.toml" <<EOF
+cron = "0 9 * * 1"
+check = "exit 1"
+launcher = "herdr"
+[agent]
+prompt = "Fix it"
+command = ["bash", "$tmp/blocked-agent.sh", "{run_dir}"]
+EOF
+cat >"$tmp/checks/visible/recurring.toml" <<EOF
+cron = "0 9 * * 1"
+check = "echo red; exit 1"
+launcher = "tmux"
+launcher_session = "agenda-test"
+launcher_open = "cp {file} $tmp/opened.command"
+[agent]
+prompt = "Fix {name}: {output}"
+command = ["bash", "$tmp/visible-agent.sh", "{run_dir}"]
+EOF
 
 fail=0
 check() { if [[ $2 == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
@@ -54,5 +86,23 @@ run later >/dev/null
 check "exit 75 means retry" "$(last later outcome)" retry
 run closed >/dev/null
 check "an unmet precondition means retry" "$(last closed outcome)" retry
-check "list shows every definition" "$("$root/plugin/bin/agenda-cron" list | grep -c '^- ')" 5
+check "list shows every definition" "$("$root/plugin/bin/agenda-cron" list | grep -c '^- ')" 7
+
+py=$(command -v python3)
+# No herdr on this PATH: the run falls back to headless and says why.
+PATH="/usr/bin:/bin" "$py" "$root/plugin/bin/agenda-cron" run --now fallback >/dev/null 2>&1 || true
+check "a launcher that cannot start falls back to headless" "$(last fallback outcome)" agent_blocked
+check "and the run says why" "$(last fallback reason | grep -c 'herdr is not on PATH): it ran headless instead')" 1
+
+if command -v tmux >/dev/null; then
+  check "tmux is not running before the run" "$(tmux has-session -t =agenda-test 2>/dev/null && echo yes || echo no)" no
+  check "a visible agent's outcome is read back" "$(run visible; last visible outcome)" "1
+agent_done"
+  check "the runner started tmux with a window named after the recurring" \
+    "$(tmux list-windows -t =agenda-test -F '#{window_name}' | grep -c '^visible$')" 1
+  check "and asked for a window on it" "$(grep -cE '^exec /.*/tmux attach -t agenda-test$' "$tmp/opened.command")" 1
+  check "the run says where the agent is" "$(last visible reason | grep -c '^Agent opened in tmux %')" 1
+else
+  echo "skip visible launcher (no tmux)"
+fi
 exit $fail
