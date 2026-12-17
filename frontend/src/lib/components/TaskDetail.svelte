@@ -212,6 +212,26 @@
       returnUrl = null;
     }
   });
+  // Closing returns to the scroll position the drawer was opened from, even if the
+  // list reflowed underneath it (the archived card leaves its section). On narrow
+  // screens the window scrolls instead of the agenda, so both are kept.
+  let savedScroll: { agenda: number; win: number } | null = null;
+  let scrollWasOpen = false;
+  $effect(() => {
+    const open = !!$selectedTaskId;
+    if (open && !scrollWasOpen) {
+      savedScroll = { agenda: document.querySelector('.agenda')?.scrollTop ?? 0, win: window.scrollY };
+    } else if (!open && scrollWasOpen && savedScroll) {
+      const s = savedScroll;
+      savedScroll = null;
+      tick().then(() => {
+        const ag = document.querySelector('.agenda');
+        if (ag) ag.scrollTop = s.agenda;
+        window.scrollTo({ top: s.win, behavior: 'instant' as ScrollBehavior });
+      });
+    }
+    scrollWasOpen = open;
+  });
   function setUrl(url: string) {
     try { replaceState(url, {}); }
     catch { history.replaceState(history.state, '', url); }  // router not up yet (first paint)
@@ -391,7 +411,10 @@
     const patch: Partial<Task> = { status: value as Task['status'] };
     if (value === 'done') patch.completed_at = task.completed_at ?? new Date().toISOString();
     else patch.completed_at = null;
+    error = '';
     await patchTask(patch);
+    // Archiving is the end of the task: drop straight back to the agenda.
+    if (!error && (value === 'done' || value === 'shelved')) close();
   }
 
   function startEditNote(n: Note) { menuNoteId = null; editingNoteId = n.id; noteEditDraft = n.body; }
